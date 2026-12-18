@@ -18,12 +18,39 @@ local function GetItemIdFromLink(link)
     return id and tonumber(id) or nil
 end
 
-local function CanClassAttuneItem(link)
+local function IsItemAttunableGlobally(link)
     if not link then return false end
-    local _, _, quality, itemLevel, itemMinLevel, itemType, itemSubType, _, equipLoc = GetItemInfo(link)
+    local _, _, quality, _, _, itemType, _, _, equipLoc = GetItemInfo(link)
     if not quality or quality < 2 then return false end
     if itemType ~= "Armor" then return false end
     if not equipLoc or INVALID_EQUIP_LOC[equipLoc] then return false end
+    return true
+end
+
+local function IsRestrictedToOtherClass(tooltip)
+    if not tooltip then return false end
+    local localizedClass = UnitClass("player")
+    if not localizedClass then return false end
+    local name = tooltip:GetName()
+    if not name then return false end
+    local numLines = tooltip:NumLines()
+    for i = 2, numLines do
+        local left = _G[name .. "TextLeft" .. i]
+        if left then
+            local text = left:GetText()
+            if text and string.find(text, "^Classes: ") then
+                return not string.find(text, localizedClass, 1, true)
+            end
+        end
+    end
+    return false
+end
+
+local function CanClassAttuneItem(link, tooltip)
+    if not IsItemAttunableGlobally(link) then return false end
+    if IsRestrictedToOtherClass(tooltip) then return false end
+
+    local _, _, _, itemLevel, itemMinLevel, _, itemSubType, _, equipLoc = GetItemInfo(link)
 
     -- Cloaks and jewelry/off-hand frills are attunable by all classes
     if itemSubType == "Miscellaneous" or equipLoc == "INVTYPE_CLOAK" then
@@ -90,16 +117,25 @@ local function AddAttuneTooltipLine(tooltip)
             tooltip._simpleAttuneAdded = true
             tooltip:Show()
             return
-        elseif entry.state == 1 and CanClassAttuneItem(link) then
-            local pct = string.format("%.2f%%", (entry.bps or 0) / 100.0)
-            tooltip:AddDoubleLine("Attuned XP", pct, 0.68, 0.56, 1.0, 0.55, 0.95, 0.55)
+        elseif entry.state == 1 then
+            if CanClassAttuneItem(link, tooltip) then
+                local pct = string.format("%.2f%%", (entry.bps or 0) / 100.0)
+                tooltip:AddDoubleLine("Attuned XP", pct, 0.68, 0.56, 1.0, 0.55, 0.95, 0.55)
+            elseif IsItemAttunableGlobally(link) then
+                tooltip:AddLine("Not Attuned (other class)", 0.60, 0.68, 0.78)
+            end
             tooltip._simpleAttuneAdded = true
             tooltip:Show()
             return
         end
     else
-        if CanClassAttuneItem(link) then
+        if CanClassAttuneItem(link, tooltip) then
             tooltip:AddDoubleLine("Attuned XP", "0.00%", 0.68, 0.56, 1.0, 0.75, 0.75, 0.75)
+            tooltip._simpleAttuneAdded = true
+            tooltip:Show()
+            return
+        elseif IsItemAttunableGlobally(link) then
+            tooltip:AddLine("Not Attuned (other class)", 0.60, 0.68, 0.78)
             tooltip._simpleAttuneAdded = true
             tooltip:Show()
             return
@@ -165,7 +201,7 @@ local function UpdateSlotBars()
         local bar = EnsureSlotBar(info[1])
         if bar then
             local link = GetInventoryItemLink("player", info[2])
-            if link and CanClassAttuneItem(link) then
+            if link and CanClassAttuneItem(link, nil) then
                 local itemId = GetItemIdFromLink(link)
                 local entry = itemId and itemData[itemId]
                 if entry and entry.state >= 2 then
