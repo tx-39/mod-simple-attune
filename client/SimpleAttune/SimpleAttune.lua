@@ -1,0 +1,239 @@
+local ADDON_PREFIX = "SATT"
+local itemData = {} -- [itemId] = { state = 1|2|3, bps = 0..10000 }
+local slotBars = {}
+
+local INVALID_EQUIP_LOC = {
+    [""] = true,
+    INVTYPE_NON_EQUIP = true,
+    INVTYPE_BODY = true,
+    INVTYPE_BAG = true,
+    INVTYPE_TABARD = true,
+    INVTYPE_AMMO = true,
+    INVTYPE_QUIVER = true,
+}
+
+local function GetItemIdFromLink(link)
+    if not link then return nil end
+    local id = string.match(link, "item:(%d+)")
+    return id and tonumber(id) or nil
+end
+
+local function CanClassAttuneItem(link)
+    if not link then return false end
+    local _, _, quality, itemLevel, itemMinLevel, itemType, itemSubType, _, equipLoc = GetItemInfo(link)
+    if not quality or quality < 2 then return false end
+    if itemType ~= "Armor" then return false end
+    if not equipLoc or INVALID_EQUIP_LOC[equipLoc] then return false end
+
+    -- Cloaks and jewelry/off-hand frills are attunable by all classes
+    if itemSubType == "Miscellaneous" or equipLoc == "INVTYPE_CLOAK" then
+        return true
+    end
+
+    local _, classToken = UnitClass("player")
+
+    -- Shields & class relics
+    if itemSubType == "Shields" then
+        return classToken == "WARRIOR" or classToken == "PALADIN" or classToken == "SHAMAN"
+    elseif itemSubType == "Idols" then
+        return classToken == "DRUID"
+    elseif itemSubType == "Totems" then
+        return classToken == "SHAMAN"
+    elseif itemSubType == "Librams" then
+        return classToken == "PALADIN"
+    elseif itemSubType == "Sigils" then
+        return classToken == "DEATHKNIGHT"
+    end
+
+    -- Primary armor class rule (handles <40 Mail/Leather progression)
+    local tierLvl = (itemMinLevel and itemMinLevel > 0) and itemMinLevel or ((itemLevel and itemLevel >= 45) and 40 or 1)
+
+    if classToken == "MAGE" or classToken == "PRIEST" or classToken == "WARLOCK" then
+        return itemSubType == "Cloth"
+    elseif classToken == "DRUID" or classToken == "ROGUE" then
+        return itemSubType == "Leather"
+    elseif classToken == "HUNTER" or classToken == "SHAMAN" then
+        if tierLvl < 40 then
+            return itemSubType == "Leather"
+        else
+            return itemSubType == "Mail"
+        end
+    elseif classToken == "WARRIOR" or classToken == "PALADIN" then
+        if tierLvl < 40 then
+            return itemSubType == "Mail"
+        else
+            return itemSubType == "Plate"
+        end
+    elseif classToken == "DEATHKNIGHT" then
+        return itemSubType == "Plate"
+    end
+
+    return false
+end
+
+local function AddAttuneTooltipLine(tooltip)
+    if tooltip._simpleAttuneAdded then return end
+    local _, link = tooltip:GetItem()
+    if not link then return end
+    local itemId = GetItemIdFromLink(link)
+    if not itemId then return end
+
+    local entry = itemData[itemId]
+    if entry then
+        if entry.state == 2 then
+            tooltip:AddLine("Attuned (active)", 0.2, 1.0, 0.4)
+            tooltip._simpleAttuneAdded = true
+            tooltip:Show()
+            return
+        elseif entry.state == 3 then
+            tooltip:AddLine("Attuned (inactive)", 1.0, 0.65, 0.15)
+            tooltip._simpleAttuneAdded = true
+            tooltip:Show()
+            return
+        elseif entry.state == 1 and CanClassAttuneItem(link) then
+            local pct = string.format("%.2f%%", (entry.bps or 0) / 100.0)
+            tooltip:AddDoubleLine("Attuned XP", pct, 0.68, 0.56, 1.0, 0.55, 0.95, 0.55)
+            tooltip._simpleAttuneAdded = true
+            tooltip:Show()
+            return
+        end
+    else
+        if CanClassAttuneItem(link) then
+            tooltip:AddDoubleLine("Attuned XP", "0.00%", 0.68, 0.56, 1.0, 0.75, 0.75, 0.75)
+            tooltip._simpleAttuneAdded = true
+            tooltip:Show()
+            return
+        end
+    end
+end
+
+local function HookTooltip(tooltip)
+    tooltip:HookScript("OnTooltipSetItem", AddAttuneTooltipLine)
+    tooltip:HookScript("OnTooltipCleared", function(self)
+        self._simpleAttuneAdded = nil
+    end)
+end
+
+HookTooltip(GameTooltip)
+HookTooltip(ItemRefTooltip)
+
+-- Character Sheet vertical progress bars
+local PAPERDOLL_SLOTS = {
+    { "CharacterHeadSlot", 1 },
+    { "CharacterNeckSlot", 2 },
+    { "CharacterShoulderSlot", 3 },
+    { "CharacterBackSlot", 15 },
+    { "CharacterChestSlot", 5 },
+    { "CharacterWristSlot", 9 },
+    { "CharacterHandsSlot", 10 },
+    { "CharacterWaistSlot", 6 },
+    { "CharacterLegsSlot", 7 },
+    { "CharacterFeetSlot", 8 },
+    { "CharacterFinger0Slot", 11 },
+    { "CharacterFinger1Slot", 12 },
+    { "CharacterTrinket0Slot", 13 },
+    { "CharacterTrinket1Slot", 14 },
+    { "CharacterSecondaryHandSlot", 17 },
+    { "CharacterRangedSlot", 18 },
+}
+
+local function EnsureSlotBar(slotName)
+    if slotBars[slotName] then return slotBars[slotName] end
+    local btn = _G[slotName]
+    if not btn then return nil end
+
+    local bg = btn:CreateTexture(nil, "OVERLAY")
+    bg:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 2, 2)
+    bg:SetWidth(5)
+    bg:SetHeight(33)
+    bg:SetTexture(0, 0, 0, 0.75)
+    bg:Hide()
+
+    local fill = btn:CreateTexture(nil, "OVERLAY")
+    fill:SetPoint("BOTTOMLEFT", bg, "BOTTOMLEFT", 1, 1)
+    fill:SetWidth(3)
+    fill:SetHeight(1)
+    fill:SetTexture(0.15, 0.95, 0.25, 0.95)
+    fill:Hide()
+
+    slotBars[slotName] = { bg = bg, fill = fill }
+    return slotBars[slotName]
+end
+
+local function UpdateSlotBars()
+    for _, info in ipairs(PAPERDOLL_SLOTS) do
+        local bar = EnsureSlotBar(info[1])
+        if bar then
+            local link = GetInventoryItemLink("player", info[2])
+            if link and CanClassAttuneItem(link) then
+                local itemId = GetItemIdFromLink(link)
+                local entry = itemId and itemData[itemId]
+                if entry and entry.state >= 2 then
+                    bar.bg:Hide()
+                    bar.fill:Hide()
+                else
+                    local pct = entry and ((entry.bps or 0) / 10000.0) or 0.0
+                    local h = math.max(1, math.floor(31 * pct + 0.5))
+                    bar.bg:Show()
+                    bar.fill:SetHeight(h)
+                    if pct > 0 then
+                        bar.fill:SetTexture(0.15, 0.95, 0.25, 0.95)
+                    else
+                        bar.fill:SetTexture(0.45, 0.45, 0.55, 0.85)
+                    end
+                    bar.fill:Show()
+                end
+            else
+                bar.bg:Hide()
+                bar.fill:Hide()
+            end
+        end
+    end
+end
+
+if PaperDollFrame then
+    PaperDollFrame:HookScript("OnShow", UpdateSlotBars)
+end
+
+local frame = CreateFrame("Frame")
+frame:RegisterEvent("ADDON_LOADED")
+frame:RegisterEvent("CHAT_MSG_ADDON")
+frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+frame:RegisterEvent("UNIT_INVENTORY_CHANGED")
+
+frame:SetScript("OnEvent", function(_, event, arg1, arg2)
+    if event == "ADDON_LOADED" and arg1 == "SimpleAttune" then
+        SimpleAttuneCache = SimpleAttuneCache or {}
+        itemData = SimpleAttuneCache
+        UpdateSlotBars()
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        SimpleAttuneCache = SimpleAttuneCache or {}
+        itemData = SimpleAttuneCache
+        UpdateSlotBars()
+    elseif event == "UNIT_INVENTORY_CHANGED" then
+        if arg1 == "player" then
+            UpdateSlotBars()
+        end
+    elseif event == "CHAT_MSG_ADDON" and arg1 == ADDON_PREFIX and arg2 then
+        if arg2 == "C" then
+            SimpleAttuneCache = {}
+            itemData = SimpleAttuneCache
+            UpdateSlotBars()
+        elseif string.sub(arg2, 1, 2) == "S:" then
+            local body = string.sub(arg2, 3)
+            for token in string.gmatch(body, "[^;]+") do
+                local id, st, bps = string.match(token, "(%d+),(%d+),(%d+)")
+                if id then
+                    itemData[tonumber(id)] = { state = tonumber(st), bps = tonumber(bps) }
+                end
+            end
+            UpdateSlotBars()
+        elseif string.sub(arg2, 1, 2) == "U:" then
+            local id, st, bps = string.match(string.sub(arg2, 3), "(%d+),(%d+),(%d+)")
+            if id then
+                itemData[tonumber(id)] = { state = tonumber(st), bps = tonumber(bps) }
+                UpdateSlotBars()
+            end
+        end
+    end
+end)

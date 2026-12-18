@@ -1,0 +1,36 @@
+[worldserver]
+
+# Enable or disable SimpleAttune globally (1 = Enabled, 0 = Disabled)
+SimpleAttune.Enable = 1
+
+# Minimum item quality required to be attunable
+# 0 = Poor (Grey), 1 = Common (White), 2 = Uncommon (Green), 3 = Rare (Blue), 4 = Epic (Purple)
+SimpleAttune.MinQuality = 2
+
+# Allow weapons to be attuned (0 = No [recommended], 1 = Yes)
+SimpleAttune.AllowWeapons = 0
+
+# Global XP gain multiplier (also adjustable live in-game via `.attune rate <value>`)
+SimpleAttune.XPRate = 1.0
+
+# Percentage of non-armor stats permanently absorbed once attuned (0.20 = 20%)
+SimpleAttune.StatPct = 0.20
+
+# Percentage of Armor stat permanently absorbed by armor subclass
+SimpleAttune.ArmorPct.Cloth   = 0.20
+SimpleAttune.ArmorPct.Misc    = 0.20
+SimpleAttune.ArmorPct.Leather = 0.10
+SimpleAttune.ArmorPct.Mail    = 0.07
+SimpleAttune.ArmorPct.Plate   = 0.05
+SimpleAttune.ArmorPct.Shield  = 0.03
+
+# Automatically attune ALL eligible quest rewards on quest turn-in (even unchosen choices)
+SimpleAttune.AttuneAllQuestRewards = 1
+
+# Maximum level gap below an item's effective level that a mob can be and still grant XP
+SimpleAttune.MaxMobLevelBelowItem = 10
+
+# Enforce primary armor class rules (Cloth->Cloth, Leather->Leather,
+# Hunter/Shaman->Leather<40 / Mail>=40, Warrior/Paladin->Mail<40 / Plate>=40, DK->Plate)
+# Cloaks, Jewelry, Shields, and Relics are always allowed for eligible classes.
+SimpleAttune.EnforcePrimaryArmor = 1

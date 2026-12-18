@@ -1,0 +1,105 @@
+#ifndef MOD_SIMPLE_ATTUNE_H
+#define MOD_SIMPLE_ATTUNE_H
+
+#include "Define.h"
+#include "Player.h"
+#include <array>
+#include <unordered_map>
+#include <string>
+#include <vector>
+
+class ChatHandler;
+
+struct AttuneProgress
+{
+    double xp = 0.0;
+    double xpRequired = 100.0;
+    bool attuned = false;
+    bool dirty = false;
+};
+
+struct AttuneStatTotals
+{
+    int32 strength = 0;
+    int32 agility = 0;
+    int32 stamina = 0;
+    int32 intellect = 0;
+    int32 spirit = 0;
+    int32 armor = 0;
+    int32 health = 0;
+    int32 mana = 0;
+    int32 attackPower = 0;
+    int32 rangedAttackPower = 0;
+    int32 spellPower = 0;
+    int32 manaRegen = 0;
+    int32 healthRegen = 0;
+    int32 blockValue = 0;
+    std::array<int32, MAX_COMBAT_RATING> ratings{};
+};
+
+class SimpleAttuneMgr
+{
+public:
+    static SimpleAttuneMgr* instance();
+
+    void LoadConfig();
+    void EnsureDatabaseTable();
+    void BuildQuestMinLevelCache();
+
+    bool IsEnabled() const { return _enabled; }
+    float GetXPRate() const { return _xpRate; }
+    void SetXPRate(float rate) { _xpRate = rate; }
+
+    bool IsRealPlayer(Player const* player) const;
+    bool IsItemAttunableGlobally(ItemTemplate const* proto) const;
+    uint32 GetEffectiveRequiredLevel(ItemTemplate const* proto) const;
+    bool MatchesPrimaryArmorClass(uint8 playerClass, ItemTemplate const* proto) const;
+    bool CanCharacterBenefitFromItem(Player* player, ItemTemplate const* proto) const;
+    double CalculateRequiredXP(ItemTemplate const* proto) const;
+    double GetArmorPctForItem(ItemTemplate const* proto) const;
+
+    void OnLogin(Player* player);
+    void OnLogout(Player* player);
+    void OnLevelChanged(Player* player);
+    void OnCreatureKillCredit(Player* player, Creature* killed);
+    void OnCompleteQuest(Player* player, Quest const* quest);
+
+    void RecalculateAndApply(Player* player);
+    void FlushAccount(uint32 accountId);
+    void SyncAllToClient(Player* player);
+    void SyncSingleToClient(Player* player, uint32 itemEntry, AttuneProgress const& prog);
+
+    void PrintStatsSummary(ChatHandler* handler, Player* player);
+    void PrintEquippedProgress(ChatHandler* handler, Player* player);
+
+private:
+    SimpleAttuneMgr() = default;
+
+    std::unordered_map<uint32, AttuneProgress>& GetOrLoadAccount(uint32 accountId);
+    void SendAddonPayload(Player* player, std::string const& payload);
+    void ApplyStatDelta(Player* player, AttuneStatTotals const& oldT, AttuneStatTotals const& newT);
+    std::string BuildItemLink(ItemTemplate const* proto) const;
+
+    bool _enabled = true;
+    uint32 _minQuality = ITEM_QUALITY_UNCOMMON;
+    bool _allowWeapons = false;
+    float _xpRate = 1.0f;
+    double _statPct = 0.20;
+    double _armorPctCloth = 0.20;
+    double _armorPctMisc = 0.20;
+    double _armorPctLeather = 0.10;
+    double _armorPctMail = 0.07;
+    double _armorPctPlate = 0.05;
+    double _armorPctShield = 0.03;
+    bool _attuneAllQuestRewards = true;
+    bool _enforcePrimaryArmor = true;
+    uint32 _maxMobLevelBelowItem = 10;
+
+    std::unordered_map<uint32, uint32> _questItemMinLevel;
+    std::unordered_map<uint32, std::unordered_map<uint32, AttuneProgress>> _accountData;
+    std::unordered_map<ObjectGuid, AttuneStatTotals> _appliedStats;
+};
+
+#define sSimpleAttune SimpleAttuneMgr::instance()
+
+#endif

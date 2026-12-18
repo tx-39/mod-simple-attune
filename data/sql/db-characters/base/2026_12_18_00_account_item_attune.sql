@@ -1,0 +1,9 @@
+CREATE TABLE IF NOT EXISTS `account_item_attune` (
+    `account_id` INT UNSIGNED NOT NULL,
+    `item_entry` INT UNSIGNED NOT NULL,
+    `xp` DOUBLE NOT NULL DEFAULT 0,
+    `xp_required` DOUBLE NOT NULL DEFAULT 100,
+    `attuned` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`account_id`, `item_entry`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
