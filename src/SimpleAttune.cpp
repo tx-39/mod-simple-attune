@@ -10,6 +10,8 @@
 #include "ObjectMgr.h"
 #include "QuestDef.h"
 #include "ScriptMgr.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include <algorithm>
@@ -93,6 +95,29 @@ bool SimpleAttuneMgr::IsRealPlayer(Player const* player) const
     return !player->GetSession()->IsHeadless();
 }
 
+static bool IsPassiveStatAura(AuraType aura)
+{
+    switch (aura)
+    {
+        case SPELL_AURA_MOD_ATTACK_POWER:
+        case SPELL_AURA_MOD_RANGED_ATTACK_POWER:
+        case SPELL_AURA_MOD_DAMAGE_DONE:
+        case SPELL_AURA_MOD_HEALING_DONE:
+        case SPELL_AURA_MOD_POWER_REGEN:
+        case SPELL_AURA_MOD_REGEN:
+        case SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT:
+        case SPELL_AURA_MOD_SHIELD_BLOCKVALUE:
+        case SPELL_AURA_MOD_RATING:
+        case SPELL_AURA_MOD_STAT:
+        case SPELL_AURA_MOD_RESISTANCE:
+        case SPELL_AURA_MOD_INCREASE_HEALTH:
+        case SPELL_AURA_MOD_INCREASE_ENERGY:
+            return true;
+        default:
+            return false;
+    }
+}
+
 static bool HasAttunableStats(ItemTemplate const* proto)
 {
     if (!proto)
@@ -103,6 +128,20 @@ static bool HasAttunableStats(ItemTemplate const* proto)
     {
         if (proto->ItemStat[i].ItemStatValue > 0)
             return true;
+    }
+    for (uint32 s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
+    {
+        if (proto->Spells[s].SpellId <= 0 || proto->Spells[s].SpellTrigger != ITEM_SPELLTRIGGER_ON_EQUIP)
+            continue;
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(proto->Spells[s].SpellId);
+        if (!spellInfo)
+            continue;
+        for (uint8 e = 0; e < MAX_SPELL_EFFECTS; ++e)
+        {
+            SpellEffectInfo const& eff = spellInfo->Effects[e];
+            if (eff.Effect == SPELL_EFFECT_APPLY_AURA && IsPassiveStatAura(eff.ApplyAuraName) && eff.CalcValue() > 0)
+                return true;
+        }
     }
     return false;
 }
@@ -510,6 +549,94 @@ void SimpleAttuneMgr::RecalculateAndApply(Player* player)
                 case ITEM_MOD_BLOCK_VALUE:              bv += scaled; break;
                 default: break;
             }
+        }
+
+        // Also absorb passive "Equip: ..." stat spells (AP, RAP, SP, MP5, HP5, Ratings, Block, Stats)
+        for (uint32 s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
+        {
+            if (proto->Spells[s].SpellId <= 0 || proto->Spells[s].SpellTrigger != ITEM_SPELLTRIGGER_ON_EQUIP)
+                continue;
+            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(proto->Spells[s].SpellId);
+            if (!spellInfo)
+                continue;
+
+            double spellSpMax = 0.0;
+            for (uint8 e = 0; e < MAX_SPELL_EFFECTS; ++e)
+            {
+                SpellEffectInfo const& eff = spellInfo->Effects[e];
+                if (eff.Effect != SPELL_EFFECT_APPLY_AURA)
+                    continue;
+                int32 val = eff.CalcValue();
+                if (val <= 0)
+                    continue;
+                double scaled = static_cast<double>(val) * _statPct;
+                switch (eff.ApplyAuraName)
+                {
+                    case SPELL_AURA_MOD_ATTACK_POWER:
+                        ap += scaled;
+                        break;
+                    case SPELL_AURA_MOD_RANGED_ATTACK_POWER:
+                        rap += scaled;
+                        break;
+                    case SPELL_AURA_MOD_DAMAGE_DONE:
+                        if ((eff.MiscValue & SPELL_SCHOOL_MASK_MAGIC) == SPELL_SCHOOL_MASK_MAGIC)
+                            spellSpMax = std::max(spellSpMax, scaled);
+                        break;
+                    case SPELL_AURA_MOD_HEALING_DONE:
+                        spellSpMax = std::max(spellSpMax, scaled);
+                        break;
+                    case SPELL_AURA_MOD_POWER_REGEN:
+                        if (eff.MiscValue == POWER_MANA)
+                            mp5 += scaled;
+                        break;
+                    case SPELL_AURA_MOD_REGEN:
+                    case SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT:
+                        hp5 += scaled;
+                        break;
+                    case SPELL_AURA_MOD_SHIELD_BLOCKVALUE:
+                        bv += scaled;
+                        break;
+                    case SPELL_AURA_MOD_RATING:
+                        for (uint32 cr = 0; cr < MAX_COMBAT_RATING; ++cr)
+                        {
+                            if (eff.MiscValue & (1 << cr))
+                                ratings[cr] += scaled;
+                        }
+                        break;
+                    case SPELL_AURA_MOD_STAT:
+                        if (eff.MiscValue < 0)
+                        {
+                            str += scaled; agi += scaled; sta += scaled; intel += scaled; spi += scaled;
+                        }
+                        else
+                        {
+                            switch (eff.MiscValue)
+                            {
+                                case STAT_STRENGTH:  str += scaled; break;
+                                case STAT_AGILITY:   agi += scaled; break;
+                                case STAT_STAMINA:   sta += scaled; break;
+                                case STAT_INTELLECT: intel += scaled; break;
+                                case STAT_SPIRIT:    spi += scaled; break;
+                                default: break;
+                            }
+                        }
+                        break;
+                    case SPELL_AURA_MOD_RESISTANCE:
+                        if (eff.MiscValue & SPELL_SCHOOL_MASK_NORMAL)
+                            armor += static_cast<double>(val) * GetArmorPctForItem(proto);
+                        break;
+                    case SPELL_AURA_MOD_INCREASE_HEALTH:
+                        health += scaled;
+                        break;
+                    case SPELL_AURA_MOD_INCREASE_ENERGY:
+                        if (eff.MiscValue == POWER_MANA)
+                            mana += scaled;
+                        break;
+                    default:
+                        break;
+                }
+            }
+            sp += spellSpMax;
         }
     }
 
