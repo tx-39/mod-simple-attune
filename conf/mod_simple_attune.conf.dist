@@ -34,3 +34,7 @@ SimpleAttune.MaxMobLevelBelowItem = 10
 # Hunter/Shaman->Leather<40 / Mail>=40, Warrior/Paladin->Mail<40 / Plate>=40, DK->Plate)
 # Cloaks, Jewelry, Shields, and Relics are always allowed for eligible classes.
 SimpleAttune.EnforcePrimaryArmor = 1
+
+# Percentage of random-enchant ("of Power", "of the Bear", etc.) stats absorbed per attuned variant
+# Base item stats (Armor, etc.) are still only counted ONCE per base item_entry.
+SimpleAttune.RandomEnchantPct = 0.10

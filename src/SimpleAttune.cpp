@@ -3,8 +3,10 @@
 #include "ChatCommand.h"
 #include "Config.h"
 #include "Creature.h"
+#include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "Item.h"
+#include "ItemEnchantmentMgr.h"
 #include "ItemTemplate.h"
 #include "Log.h"
 #include "ObjectMgr.h"
@@ -18,8 +20,250 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <unordered_set>
 
 using namespace Acore::ChatCommands;
+
+namespace
+{
+    struct StatAccumulator
+    {
+        double str = 0, agi = 0, sta = 0, intel = 0, spi = 0;
+        double armor = 0, health = 0, mana = 0;
+        double ap = 0, rap = 0, sp = 0, mp5 = 0, hp5 = 0, bv = 0;
+        std::array<double, MAX_COMBAT_RATING> ratings{};
+    };
+
+    bool IsPassiveStatAura(AuraType aura)
+    {
+        switch (aura)
+        {
+            case SPELL_AURA_MOD_ATTACK_POWER:
+            case SPELL_AURA_MOD_RANGED_ATTACK_POWER:
+            case SPELL_AURA_MOD_DAMAGE_DONE:
+            case SPELL_AURA_MOD_HEALING_DONE:
+            case SPELL_AURA_MOD_POWER_REGEN:
+            case SPELL_AURA_MOD_REGEN:
+            case SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT:
+            case SPELL_AURA_MOD_SHIELD_BLOCKVALUE:
+            case SPELL_AURA_MOD_RATING:
+            case SPELL_AURA_MOD_STAT:
+            case SPELL_AURA_MOD_RESISTANCE:
+            case SPELL_AURA_MOD_INCREASE_HEALTH:
+            case SPELL_AURA_MOD_INCREASE_ENERGY:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    void AccumulateItemStat(StatAccumulator& acc, uint32 statType, int32 val, double pct)
+    {
+        if (val <= 0)
+            return;
+        double scaled = static_cast<double>(val) * pct;
+        switch (statType)
+        {
+            case ITEM_MOD_MANA:                     acc.mana += scaled; break;
+            case ITEM_MOD_HEALTH:                   acc.health += scaled; break;
+            case ITEM_MOD_AGILITY:                  acc.agi += scaled; break;
+            case ITEM_MOD_STRENGTH:                 acc.str += scaled; break;
+            case ITEM_MOD_INTELLECT:                acc.intel += scaled; break;
+            case ITEM_MOD_SPIRIT:                   acc.spi += scaled; break;
+            case ITEM_MOD_STAMINA:                  acc.sta += scaled; break;
+            case ITEM_MOD_DEFENSE_SKILL_RATING:     acc.ratings[CR_DEFENSE_SKILL] += scaled; break;
+            case ITEM_MOD_DODGE_RATING:             acc.ratings[CR_DODGE] += scaled; break;
+            case ITEM_MOD_PARRY_RATING:             acc.ratings[CR_PARRY] += scaled; break;
+            case ITEM_MOD_BLOCK_RATING:             acc.ratings[CR_BLOCK] += scaled; break;
+            case ITEM_MOD_HIT_MELEE_RATING:         acc.ratings[CR_HIT_MELEE] += scaled; break;
+            case ITEM_MOD_HIT_RANGED_RATING:        acc.ratings[CR_HIT_RANGED] += scaled; break;
+            case ITEM_MOD_HIT_SPELL_RATING:         acc.ratings[CR_HIT_SPELL] += scaled; break;
+            case ITEM_MOD_CRIT_MELEE_RATING:        acc.ratings[CR_CRIT_MELEE] += scaled; break;
+            case ITEM_MOD_CRIT_RANGED_RATING:       acc.ratings[CR_CRIT_RANGED] += scaled; break;
+            case ITEM_MOD_CRIT_SPELL_RATING:        acc.ratings[CR_CRIT_SPELL] += scaled; break;
+            case ITEM_MOD_HASTE_MELEE_RATING:       acc.ratings[CR_HASTE_MELEE] += scaled; break;
+            case ITEM_MOD_HASTE_RANGED_RATING:      acc.ratings[CR_HASTE_RANGED] += scaled; break;
+            case ITEM_MOD_HASTE_SPELL_RATING:       acc.ratings[CR_HASTE_SPELL] += scaled; break;
+            case ITEM_MOD_HIT_RATING:
+                acc.ratings[CR_HIT_MELEE] += scaled;
+                acc.ratings[CR_HIT_RANGED] += scaled;
+                acc.ratings[CR_HIT_SPELL] += scaled;
+                break;
+            case ITEM_MOD_CRIT_RATING:
+                acc.ratings[CR_CRIT_MELEE] += scaled;
+                acc.ratings[CR_CRIT_RANGED] += scaled;
+                acc.ratings[CR_CRIT_SPELL] += scaled;
+                break;
+            case ITEM_MOD_RESILIENCE_RATING:
+                acc.ratings[CR_CRIT_TAKEN_MELEE] += scaled;
+                acc.ratings[CR_CRIT_TAKEN_RANGED] += scaled;
+                acc.ratings[CR_CRIT_TAKEN_SPELL] += scaled;
+                break;
+            case ITEM_MOD_HASTE_RATING:
+                acc.ratings[CR_HASTE_MELEE] += scaled;
+                acc.ratings[CR_HASTE_RANGED] += scaled;
+                acc.ratings[CR_HASTE_SPELL] += scaled;
+                break;
+            case ITEM_MOD_EXPERTISE_RATING:         acc.ratings[CR_EXPERTISE] += scaled; break;
+            case ITEM_MOD_ATTACK_POWER:
+                acc.ap += scaled;
+                acc.rap += scaled;
+                break;
+            case ITEM_MOD_RANGED_ATTACK_POWER:      acc.rap += scaled; break;
+            case ITEM_MOD_MANA_REGENERATION:        acc.mp5 += scaled; break;
+            case ITEM_MOD_ARMOR_PENETRATION_RATING: acc.ratings[CR_ARMOR_PENETRATION] += scaled; break;
+            case ITEM_MOD_SPELL_POWER:
+            case ITEM_MOD_SPELL_HEALING_DONE:
+            case ITEM_MOD_SPELL_DAMAGE_DONE:        acc.sp += scaled; break;
+            case ITEM_MOD_HEALTH_REGEN:             acc.hp5 += scaled; break;
+            case ITEM_MOD_BLOCK_VALUE:              acc.bv += scaled; break;
+            default: break;
+        }
+    }
+
+    void AccumulatePassiveSpell(StatAccumulator& acc, SpellInfo const* spellInfo, double pct, double armorPct)
+    {
+        if (!spellInfo)
+            return;
+
+        double spellSpMax = 0.0;
+        for (uint8 e = 0; e < MAX_SPELL_EFFECTS; ++e)
+        {
+            SpellEffectInfo const& eff = spellInfo->Effects[e];
+            if (eff.Effect != SPELL_EFFECT_APPLY_AURA)
+                continue;
+            int32 val = eff.CalcValue();
+            if (val <= 0)
+                continue;
+            double scaled = static_cast<double>(val) * pct;
+            switch (eff.ApplyAuraName)
+            {
+                case SPELL_AURA_MOD_ATTACK_POWER:
+                    acc.ap += scaled;
+                    break;
+                case SPELL_AURA_MOD_RANGED_ATTACK_POWER:
+                    acc.rap += scaled;
+                    break;
+                case SPELL_AURA_MOD_DAMAGE_DONE:
+                    if ((eff.MiscValue & SPELL_SCHOOL_MASK_MAGIC) == SPELL_SCHOOL_MASK_MAGIC)
+                        spellSpMax = std::max(spellSpMax, scaled);
+                    break;
+                case SPELL_AURA_MOD_HEALING_DONE:
+                    spellSpMax = std::max(spellSpMax, scaled);
+                    break;
+                case SPELL_AURA_MOD_POWER_REGEN:
+                    if (eff.MiscValue == POWER_MANA)
+                        acc.mp5 += scaled;
+                    break;
+                case SPELL_AURA_MOD_REGEN:
+                case SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT:
+                    acc.hp5 += scaled;
+                    break;
+                case SPELL_AURA_MOD_SHIELD_BLOCKVALUE:
+                    acc.bv += scaled;
+                    break;
+                case SPELL_AURA_MOD_RATING:
+                    for (uint32 cr = 0; cr < MAX_COMBAT_RATING; ++cr)
+                    {
+                        if (eff.MiscValue & (1 << cr))
+                            acc.ratings[cr] += scaled;
+                    }
+                    break;
+                case SPELL_AURA_MOD_STAT:
+                    if (eff.MiscValue < 0)
+                    {
+                        acc.str += scaled; acc.agi += scaled; acc.sta += scaled; acc.intel += scaled; acc.spi += scaled;
+                    }
+                    else
+                    {
+                        switch (eff.MiscValue)
+                        {
+                            case STAT_STRENGTH:  acc.str += scaled; break;
+                            case STAT_AGILITY:   acc.agi += scaled; break;
+                            case STAT_STAMINA:   acc.sta += scaled; break;
+                            case STAT_INTELLECT: acc.intel += scaled; break;
+                            case STAT_SPIRIT:    acc.spi += scaled; break;
+                            default: break;
+                        }
+                    }
+                    break;
+                case SPELL_AURA_MOD_RESISTANCE:
+                    if (eff.MiscValue & SPELL_SCHOOL_MASK_NORMAL)
+                        acc.armor += static_cast<double>(val) * armorPct;
+                    break;
+                case SPELL_AURA_MOD_INCREASE_HEALTH:
+                    acc.health += scaled;
+                    break;
+                case SPELL_AURA_MOD_INCREASE_ENERGY:
+                    if (eff.MiscValue == POWER_MANA)
+                        acc.mana += scaled;
+                    break;
+                default:
+                    break;
+            }
+        }
+        acc.sp += spellSpMax;
+    }
+
+    void AccumulateEnchantEntry(StatAccumulator& acc, SpellItemEnchantmentEntry const* ench, int32 overrideAmount, double pct, double armorPct)
+    {
+        if (!ench)
+            return;
+
+        for (uint32 j = 0; j < MAX_SPELL_ITEM_ENCHANTMENT_EFFECTS; ++j)
+        {
+            uint32 eType = ench->type[j];
+            if (!eType)
+                continue;
+            int32 amt = (overrideAmount > 0) ? overrideAmount : static_cast<int32>(ench->amount[j]);
+            uint32 arg = ench->spellid[j];
+
+            if (eType == ITEM_ENCHANTMENT_TYPE_STAT)
+            {
+                AccumulateItemStat(acc, arg, amt, pct);
+            }
+            else if (eType == ITEM_ENCHANTMENT_TYPE_EQUIP_SPELL)
+            {
+                AccumulatePassiveSpell(acc, sSpellMgr->GetSpellInfo(arg), pct, armorPct);
+            }
+            else if (eType == ITEM_ENCHANTMENT_TYPE_RESISTANCE)
+            {
+                if (arg == SPELL_SCHOOL_NORMAL && amt > 0)
+                    acc.armor += static_cast<double>(amt) * armorPct;
+            }
+        }
+    }
+
+    bool HasAttunableStats(ItemTemplate const* proto)
+    {
+        if (!proto)
+            return false;
+        if (proto->Armor > 0)
+            return true;
+        if (proto->RandomProperty != 0 || proto->RandomSuffix != 0)
+            return true;
+        for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
+        {
+            if (proto->ItemStat[i].ItemStatValue > 0)
+                return true;
+        }
+        for (uint32 s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
+        {
+            if (proto->Spells[s].SpellId <= 0 || proto->Spells[s].SpellTrigger != ITEM_SPELLTRIGGER_ON_EQUIP)
+                continue;
+            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(proto->Spells[s].SpellId);
+            if (!spellInfo)
+                continue;
+            for (uint8 e = 0; e < MAX_SPELL_EFFECTS; ++e)
+            {
+                SpellEffectInfo const& eff = spellInfo->Effects[e];
+                if (eff.Effect == SPELL_EFFECT_APPLY_AURA && IsPassiveStatAura(eff.ApplyAuraName) && eff.CalcValue() > 0)
+                    return true;
+            }
+        }
+        return false;
+    }
+}
 
 SimpleAttuneMgr* SimpleAttuneMgr::instance()
 {
@@ -34,6 +278,7 @@ void SimpleAttuneMgr::LoadConfig()
     _allowWeapons          = sConfigMgr->GetOption<bool>("SimpleAttune.AllowWeapons", false);
     _xpRate                = std::max(0.01f, sConfigMgr->GetOption<float>("SimpleAttune.XPRate", 1.0f));
     _statPct               = std::clamp(static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.StatPct", 0.20f)), 0.0, 5.0);
+    _randomEnchantPct      = std::clamp(static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.RandomEnchantPct", 0.10f)), 0.0, 5.0);
     _armorPctCloth         = std::clamp(static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.ArmorPct.Cloth", 0.20f)), 0.0, 5.0);
     _armorPctMisc          = std::clamp(static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.ArmorPct.Misc", 0.20f)), 0.0, 5.0);
     _armorPctLeather       = std::clamp(static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.ArmorPct.Leather", 0.10f)), 0.0, 5.0);
@@ -51,13 +296,27 @@ void SimpleAttuneMgr::EnsureDatabaseTable()
         "CREATE TABLE IF NOT EXISTS `account_item_attune` ("
         "  `account_id` INT UNSIGNED NOT NULL,"
         "  `item_entry` INT UNSIGNED NOT NULL,"
+        "  `random_prop_id` INT NOT NULL DEFAULT 0,"
         "  `xp` DOUBLE NOT NULL DEFAULT 0,"
         "  `xp_required` DOUBLE NOT NULL DEFAULT 100,"
         "  `attuned` TINYINT UNSIGNED NOT NULL DEFAULT 0,"
         "  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
-        "  PRIMARY KEY (`account_id`, `item_entry`)"
+        "  PRIMARY KEY (`account_id`, `item_entry`, `random_prop_id`)"
         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
     );
+
+    // Seamless in-place migration for pre-v1.3.0 installs
+    QueryResult colCheck = CharacterDatabase.Query("SHOW COLUMNS FROM `account_item_attune` LIKE 'random_prop_id'");
+    if (!colCheck)
+    {
+        LOG_INFO("module", "[SimpleAttune] Migrating account_item_attune schema to v1.3.0 (adding random_prop_id)...");
+        CharacterDatabase.DirectExecute(
+            "ALTER TABLE `account_item_attune` "
+            "  ADD COLUMN `random_prop_id` INT NOT NULL DEFAULT 0 AFTER `item_entry`, "
+            "  DROP PRIMARY KEY, "
+            "  ADD PRIMARY KEY (`account_id`, `item_entry`, `random_prop_id`);"
+        );
+    }
 }
 
 void SimpleAttuneMgr::BuildQuestMinLevelCache()
@@ -93,57 +352,6 @@ bool SimpleAttuneMgr::IsRealPlayer(Player const* player) const
     if (!player || !player->GetSession())
         return false;
     return !player->GetSession()->IsHeadless();
-}
-
-static bool IsPassiveStatAura(AuraType aura)
-{
-    switch (aura)
-    {
-        case SPELL_AURA_MOD_ATTACK_POWER:
-        case SPELL_AURA_MOD_RANGED_ATTACK_POWER:
-        case SPELL_AURA_MOD_DAMAGE_DONE:
-        case SPELL_AURA_MOD_HEALING_DONE:
-        case SPELL_AURA_MOD_POWER_REGEN:
-        case SPELL_AURA_MOD_REGEN:
-        case SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT:
-        case SPELL_AURA_MOD_SHIELD_BLOCKVALUE:
-        case SPELL_AURA_MOD_RATING:
-        case SPELL_AURA_MOD_STAT:
-        case SPELL_AURA_MOD_RESISTANCE:
-        case SPELL_AURA_MOD_INCREASE_HEALTH:
-        case SPELL_AURA_MOD_INCREASE_ENERGY:
-            return true;
-        default:
-            return false;
-    }
-}
-
-static bool HasAttunableStats(ItemTemplate const* proto)
-{
-    if (!proto)
-        return false;
-    if (proto->Armor > 0)
-        return true;
-    for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
-    {
-        if (proto->ItemStat[i].ItemStatValue > 0)
-            return true;
-    }
-    for (uint32 s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
-    {
-        if (proto->Spells[s].SpellId <= 0 || proto->Spells[s].SpellTrigger != ITEM_SPELLTRIGGER_ON_EQUIP)
-            continue;
-        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(proto->Spells[s].SpellId);
-        if (!spellInfo)
-            continue;
-        for (uint8 e = 0; e < MAX_SPELL_EFFECTS; ++e)
-        {
-            SpellEffectInfo const& eff = spellInfo->Effects[e];
-            if (eff.Effect == SPELL_EFFECT_APPLY_AURA && IsPassiveStatAura(eff.ApplyAuraName) && eff.CalcValue() > 0)
-                return true;
-        }
-    }
-    return false;
 }
 
 bool SimpleAttuneMgr::IsItemAttunableGlobally(ItemTemplate const* proto) const
@@ -193,7 +401,6 @@ bool SimpleAttuneMgr::MatchesPrimaryArmorClass(uint8 playerClass, ItemTemplate c
     if (proto->Class != ITEM_CLASS_ARMOR)
         return true;
 
-    // Cloaks are tagged as Cloth subclass in 3.3.5a, so always exempt them
     if (proto->InventoryType == INVTYPE_CLOAK)
         return true;
 
@@ -278,18 +485,37 @@ double SimpleAttuneMgr::GetArmorPctForItem(ItemTemplate const* proto) const
     }
 }
 
-std::string SimpleAttuneMgr::BuildItemLink(ItemTemplate const* proto) const
+std::string SimpleAttuneMgr::BuildItemLink(ItemTemplate const* proto, int32 randomPropId) const
 {
     static char const* qualityColors[] = {
         "ff9d9d9d", "ffffffff", "ff1eff00", "ff0070dd", "ffa335ee", "ffff8000", "ffe6cc80"
     };
     uint32 q = std::min<uint32>(proto->Quality, 6);
+
+    std::string displayName = proto->Name1;
+    if (randomPropId > 0)
+    {
+        if (ItemRandomPropertiesEntry const* prop = sItemRandomPropertiesStore.LookupEntry(static_cast<uint32>(randomPropId)))
+        {
+            if (prop->Name[0] && prop->Name[0][0] != '\0')
+                displayName += std::string(" ") + prop->Name[0];
+        }
+    }
+    else if (randomPropId < 0)
+    {
+        if (ItemRandomSuffixEntry const* suffix = sItemRandomSuffixStore.LookupEntry(static_cast<uint32>(-randomPropId)))
+        {
+            if (suffix->Name[0] && suffix->Name[0][0] != '\0')
+                displayName += std::string(" ") + suffix->Name[0];
+        }
+    }
+
     std::ostringstream ss;
-    ss << "|c" << qualityColors[q] << "|Hitem:" << proto->ItemId << ":0:0:0:0:0:0:0:0|h[" << proto->Name1 << "]|h|r";
+    ss << "|c" << qualityColors[q] << "|Hitem:" << proto->ItemId << ":0:0:0:0:0:" << randomPropId << ":0:0|h[" << displayName << "]|h|r";
     return ss.str();
 }
 
-std::unordered_map<uint32, AttuneProgress>& SimpleAttuneMgr::GetOrLoadAccount(uint32 accountId)
+SimpleAttuneMgr::AccountAttuneMap& SimpleAttuneMgr::GetOrLoadAccount(uint32 accountId)
 {
     auto it = _accountData.find(accountId);
     if (it != _accountData.end())
@@ -297,19 +523,19 @@ std::unordered_map<uint32, AttuneProgress>& SimpleAttuneMgr::GetOrLoadAccount(ui
 
     auto& map = _accountData[accountId];
     QueryResult res = CharacterDatabase.Query(
-        "SELECT item_entry, xp, xp_required, attuned FROM account_item_attune WHERE account_id = {}", accountId);
+        "SELECT item_entry, random_prop_id, xp, xp_required, attuned FROM account_item_attune WHERE account_id = {}", accountId);
     if (res)
     {
         do
         {
             Field* fields = res->Fetch();
-            uint32 entry = fields[0].Get<uint32>();
+            AttuneKey key{ fields[0].Get<uint32>(), fields[1].Get<int32>() };
             AttuneProgress p;
-            p.xp = fields[1].Get<double>();
-            p.xpRequired = std::max(1.0, fields[2].Get<double>());
-            p.attuned = fields[3].Get<uint8>() != 0;
+            p.xp = fields[2].Get<double>();
+            p.xpRequired = std::max(1.0, fields[3].Get<double>());
+            p.attuned = fields[4].Get<uint8>() != 0;
             p.dirty = false;
-            map[entry] = p;
+            map[key] = p;
         } while (res->NextRow());
     }
     return map;
@@ -321,15 +547,15 @@ void SimpleAttuneMgr::FlushAccount(uint32 accountId)
     if (it == _accountData.end())
         return;
 
-    for (auto& [entry, prog] : it->second)
+    for (auto& [key, prog] : it->second)
     {
         if (!prog.dirty)
             continue;
         CharacterDatabase.Execute(
-            "INSERT INTO account_item_attune (account_id, item_entry, xp, xp_required, attuned) "
-            "VALUES ({}, {}, {:.4f}, {:.4f}, {}) "
+            "INSERT INTO account_item_attune (account_id, item_entry, random_prop_id, xp, xp_required, attuned) "
+            "VALUES ({}, {}, {}, {:.4f}, {:.4f}, {}) "
             "ON DUPLICATE KEY UPDATE xp = VALUES(xp), xp_required = VALUES(xp_required), attuned = VALUES(attuned)",
-            accountId, entry, prog.xp, prog.xpRequired, prog.attuned ? 1 : 0);
+            accountId, key.itemEntry, key.randomPropId, prog.xp, prog.xpRequired, prog.attuned ? 1 : 0);
         prog.dirty = false;
     }
 }
@@ -344,12 +570,12 @@ void SimpleAttuneMgr::SendAddonPayload(Player* player, std::string const& payloa
     player->GetSession()->SendPacket(&data);
 }
 
-void SimpleAttuneMgr::SyncSingleToClient(Player* player, uint32 itemEntry, AttuneProgress const& prog)
+void SimpleAttuneMgr::SyncSingleToClient(Player* player, AttuneKey const& key, AttuneProgress const& prog)
 {
     if (!IsRealPlayer(player))
         return;
-    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemEntry);
-    uint8 state = 1; // in progress
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(key.itemEntry);
+    uint8 state = 1;
     uint32 pctBps = 0;
     if (prog.attuned)
     {
@@ -363,7 +589,7 @@ void SimpleAttuneMgr::SyncSingleToClient(Player* player, uint32 itemEntry, Attun
     }
 
     std::ostringstream ss;
-    ss << "U:" << itemEntry << "," << static_cast<uint32>(state) << "," << pctBps;
+    ss << "U:" << key.itemEntry << ":" << key.randomPropId << "," << static_cast<uint32>(state) << "," << pctBps;
     SendAddonPayload(player, ss.str());
 }
 
@@ -372,16 +598,16 @@ void SimpleAttuneMgr::SyncAllToClient(Player* player)
     if (!IsRealPlayer(player))
         return;
 
-    SendAddonPayload(player, "C"); // clear client cache before full sync
+    SendAddonPayload(player, "C");
 
     uint32 accountId = player->GetSession()->GetAccountId();
     auto const& map = GetOrLoadAccount(accountId);
 
     std::string chunk = "S:";
     bool first = true;
-    for (auto const& [entry, prog] : map)
+    for (auto const& [key, prog] : map)
     {
-        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(key.itemEntry);
         uint8 state = 1;
         uint32 pctBps = 0;
         if (prog.attuned)
@@ -396,7 +622,7 @@ void SimpleAttuneMgr::SyncAllToClient(Player* player)
         }
 
         std::ostringstream part;
-        part << entry << "," << static_cast<uint32>(state) << "," << pctBps;
+        part << key.itemEntry << ":" << key.randomPropId << "," << static_cast<uint32>(state) << "," << pctBps;
         std::string token = part.str();
 
         if (!first && (chunk.size() + 1 + token.size() > 210))
@@ -470,193 +696,85 @@ void SimpleAttuneMgr::RecalculateAndApply(Player* player)
     uint32 accountId = player->GetSession()->GetAccountId();
     auto const& map = GetOrLoadAccount(accountId);
 
-    double str = 0, agi = 0, sta = 0, intel = 0, spi = 0;
-    double armor = 0, health = 0, mana = 0;
-    double ap = 0, rap = 0, sp = 0, mp5 = 0, hp5 = 0, bv = 0;
-    std::array<double, MAX_COMBAT_RATING> ratings{};
+    StatAccumulator acc;
+    std::unordered_set<uint32> baseItemsCounted;
 
-    for (auto const& [entry, prog] : map)
+    for (auto const& [key, prog] : map)
     {
         if (!prog.attuned)
             continue;
-        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(key.itemEntry);
         if (!CanCharacterBenefitFromItem(player, proto))
             continue;
 
-        if (proto->Armor > 0)
-            armor += static_cast<double>(proto->Armor) * GetArmorPctForItem(proto);
+        double armorPct = GetArmorPctForItem(proto);
 
-        for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
+        // 1. Base item stats (Armor, base ItemStat[], base On-Equip Spells) counted ONCE per unique base item_entry
+        if (baseItemsCounted.insert(key.itemEntry).second)
         {
-            int32 val = proto->ItemStat[i].ItemStatValue;
-            if (val <= 0)
-                continue;
-            double scaled = static_cast<double>(val) * _statPct;
-            switch (proto->ItemStat[i].ItemStatType)
+            if (proto->Armor > 0)
+                acc.armor += static_cast<double>(proto->Armor) * armorPct;
+
+            for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
+                AccumulateItemStat(acc, proto->ItemStat[i].ItemStatType, proto->ItemStat[i].ItemStatValue, _statPct);
+
+            for (uint32 s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
             {
-                case ITEM_MOD_MANA:                     mana += scaled; break;
-                case ITEM_MOD_HEALTH:                   health += scaled; break;
-                case ITEM_MOD_AGILITY:                  agi += scaled; break;
-                case ITEM_MOD_STRENGTH:                 str += scaled; break;
-                case ITEM_MOD_INTELLECT:                intel += scaled; break;
-                case ITEM_MOD_SPIRIT:                   spi += scaled; break;
-                case ITEM_MOD_STAMINA:                  sta += scaled; break;
-                case ITEM_MOD_DEFENSE_SKILL_RATING:     ratings[CR_DEFENSE_SKILL] += scaled; break;
-                case ITEM_MOD_DODGE_RATING:             ratings[CR_DODGE] += scaled; break;
-                case ITEM_MOD_PARRY_RATING:             ratings[CR_PARRY] += scaled; break;
-                case ITEM_MOD_BLOCK_RATING:             ratings[CR_BLOCK] += scaled; break;
-                case ITEM_MOD_HIT_MELEE_RATING:         ratings[CR_HIT_MELEE] += scaled; break;
-                case ITEM_MOD_HIT_RANGED_RATING:        ratings[CR_HIT_RANGED] += scaled; break;
-                case ITEM_MOD_HIT_SPELL_RATING:         ratings[CR_HIT_SPELL] += scaled; break;
-                case ITEM_MOD_CRIT_MELEE_RATING:        ratings[CR_CRIT_MELEE] += scaled; break;
-                case ITEM_MOD_CRIT_RANGED_RATING:       ratings[CR_CRIT_RANGED] += scaled; break;
-                case ITEM_MOD_CRIT_SPELL_RATING:        ratings[CR_CRIT_SPELL] += scaled; break;
-                case ITEM_MOD_HASTE_MELEE_RATING:       ratings[CR_HASTE_MELEE] += scaled; break;
-                case ITEM_MOD_HASTE_RANGED_RATING:      ratings[CR_HASTE_RANGED] += scaled; break;
-                case ITEM_MOD_HASTE_SPELL_RATING:       ratings[CR_HASTE_SPELL] += scaled; break;
-                case ITEM_MOD_HIT_RATING:
-                    ratings[CR_HIT_MELEE] += scaled;
-                    ratings[CR_HIT_RANGED] += scaled;
-                    ratings[CR_HIT_SPELL] += scaled;
-                    break;
-                case ITEM_MOD_CRIT_RATING:
-                    ratings[CR_CRIT_MELEE] += scaled;
-                    ratings[CR_CRIT_RANGED] += scaled;
-                    ratings[CR_CRIT_SPELL] += scaled;
-                    break;
-                case ITEM_MOD_RESILIENCE_RATING:
-                    ratings[CR_CRIT_TAKEN_MELEE] += scaled;
-                    ratings[CR_CRIT_TAKEN_RANGED] += scaled;
-                    ratings[CR_CRIT_TAKEN_SPELL] += scaled;
-                    break;
-                case ITEM_MOD_HASTE_RATING:
-                    ratings[CR_HASTE_MELEE] += scaled;
-                    ratings[CR_HASTE_RANGED] += scaled;
-                    ratings[CR_HASTE_SPELL] += scaled;
-                    break;
-                case ITEM_MOD_EXPERTISE_RATING:         ratings[CR_EXPERTISE] += scaled; break;
-                case ITEM_MOD_ATTACK_POWER:
-                    ap += scaled;
-                    rap += scaled;
-                    break;
-                case ITEM_MOD_RANGED_ATTACK_POWER:      rap += scaled; break;
-                case ITEM_MOD_MANA_REGENERATION:        mp5 += scaled; break;
-                case ITEM_MOD_ARMOR_PENETRATION_RATING: ratings[CR_ARMOR_PENETRATION] += scaled; break;
-                case ITEM_MOD_SPELL_POWER:
-                case ITEM_MOD_SPELL_HEALING_DONE:
-                case ITEM_MOD_SPELL_DAMAGE_DONE:        sp += scaled; break;
-                case ITEM_MOD_HEALTH_REGEN:             hp5 += scaled; break;
-                case ITEM_MOD_BLOCK_VALUE:              bv += scaled; break;
-                default: break;
+                if (proto->Spells[s].SpellId <= 0 || proto->Spells[s].SpellTrigger != ITEM_SPELLTRIGGER_ON_EQUIP)
+                    continue;
+                AccumulatePassiveSpell(acc, sSpellMgr->GetSpellInfo(proto->Spells[s].SpellId), _statPct, armorPct);
             }
         }
 
-        // Also absorb passive "Equip: ..." stat spells (AP, RAP, SP, MP5, HP5, Ratings, Block, Stats)
-        for (uint32 s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
+        // 2. Random enchant stats scaled by _randomEnchantPct (10% default) per attuned variant
+        double randArmorPct = std::min(armorPct, _randomEnchantPct);
+        if (key.randomPropId > 0)
         {
-            if (proto->Spells[s].SpellId <= 0 || proto->Spells[s].SpellTrigger != ITEM_SPELLTRIGGER_ON_EQUIP)
-                continue;
-            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(proto->Spells[s].SpellId);
-            if (!spellInfo)
-                continue;
-
-            double spellSpMax = 0.0;
-            for (uint8 e = 0; e < MAX_SPELL_EFFECTS; ++e)
+            if (ItemRandomPropertiesEntry const* prop = sItemRandomPropertiesStore.LookupEntry(static_cast<uint32>(key.randomPropId)))
             {
-                SpellEffectInfo const& eff = spellInfo->Effects[e];
-                if (eff.Effect != SPELL_EFFECT_APPLY_AURA)
-                    continue;
-                int32 val = eff.CalcValue();
-                if (val <= 0)
-                    continue;
-                double scaled = static_cast<double>(val) * _statPct;
-                switch (eff.ApplyAuraName)
+                for (uint32 enchId : prop->Enchantment)
                 {
-                    case SPELL_AURA_MOD_ATTACK_POWER:
-                        ap += scaled;
-                        break;
-                    case SPELL_AURA_MOD_RANGED_ATTACK_POWER:
-                        rap += scaled;
-                        break;
-                    case SPELL_AURA_MOD_DAMAGE_DONE:
-                        if ((eff.MiscValue & SPELL_SCHOOL_MASK_MAGIC) == SPELL_SCHOOL_MASK_MAGIC)
-                            spellSpMax = std::max(spellSpMax, scaled);
-                        break;
-                    case SPELL_AURA_MOD_HEALING_DONE:
-                        spellSpMax = std::max(spellSpMax, scaled);
-                        break;
-                    case SPELL_AURA_MOD_POWER_REGEN:
-                        if (eff.MiscValue == POWER_MANA)
-                            mp5 += scaled;
-                        break;
-                    case SPELL_AURA_MOD_REGEN:
-                    case SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT:
-                        hp5 += scaled;
-                        break;
-                    case SPELL_AURA_MOD_SHIELD_BLOCKVALUE:
-                        bv += scaled;
-                        break;
-                    case SPELL_AURA_MOD_RATING:
-                        for (uint32 cr = 0; cr < MAX_COMBAT_RATING; ++cr)
-                        {
-                            if (eff.MiscValue & (1 << cr))
-                                ratings[cr] += scaled;
-                        }
-                        break;
-                    case SPELL_AURA_MOD_STAT:
-                        if (eff.MiscValue < 0)
-                        {
-                            str += scaled; agi += scaled; sta += scaled; intel += scaled; spi += scaled;
-                        }
-                        else
-                        {
-                            switch (eff.MiscValue)
-                            {
-                                case STAT_STRENGTH:  str += scaled; break;
-                                case STAT_AGILITY:   agi += scaled; break;
-                                case STAT_STAMINA:   sta += scaled; break;
-                                case STAT_INTELLECT: intel += scaled; break;
-                                case STAT_SPIRIT:    spi += scaled; break;
-                                default: break;
-                            }
-                        }
-                        break;
-                    case SPELL_AURA_MOD_RESISTANCE:
-                        if (eff.MiscValue & SPELL_SCHOOL_MASK_NORMAL)
-                            armor += static_cast<double>(val) * GetArmorPctForItem(proto);
-                        break;
-                    case SPELL_AURA_MOD_INCREASE_HEALTH:
-                        health += scaled;
-                        break;
-                    case SPELL_AURA_MOD_INCREASE_ENERGY:
-                        if (eff.MiscValue == POWER_MANA)
-                            mana += scaled;
-                        break;
-                    default:
-                        break;
+                    if (!enchId)
+                        continue;
+                    AccumulateEnchantEntry(acc, sSpellItemEnchantmentStore.LookupEntry(enchId), 0, _randomEnchantPct, randArmorPct);
                 }
             }
-            sp += spellSpMax;
+        }
+        else if (key.randomPropId < 0)
+        {
+            if (ItemRandomSuffixEntry const* suffix = sItemRandomSuffixStore.LookupEntry(static_cast<uint32>(-key.randomPropId)))
+            {
+                uint32 factor = GenerateEnchSuffixFactor(proto->ItemId);
+                for (std::size_t k = 0; k < suffix->Enchantment.size(); ++k)
+                {
+                    uint32 enchId = suffix->Enchantment[k];
+                    uint32 allocPct = suffix->AllocationPct[k];
+                    if (!enchId || !allocPct)
+                        continue;
+                    int32 val = static_cast<int32>((allocPct * factor) / 10000);
+                    AccumulateEnchantEntry(acc, sSpellItemEnchantmentStore.LookupEntry(enchId), val, _randomEnchantPct, randArmorPct);
+                }
+            }
         }
     }
 
     AttuneStatTotals newTotals;
-    newTotals.strength          = static_cast<int32>(std::floor(str));
-    newTotals.agility           = static_cast<int32>(std::floor(agi));
-    newTotals.stamina           = static_cast<int32>(std::floor(sta));
-    newTotals.intellect         = static_cast<int32>(std::floor(intel));
-    newTotals.spirit            = static_cast<int32>(std::floor(spi));
-    newTotals.armor             = static_cast<int32>(std::floor(armor));
-    newTotals.health            = static_cast<int32>(std::floor(health));
-    newTotals.mana              = static_cast<int32>(std::floor(mana));
-    newTotals.attackPower       = static_cast<int32>(std::floor(ap));
-    newTotals.rangedAttackPower = static_cast<int32>(std::floor(rap));
-    newTotals.spellPower        = static_cast<int32>(std::floor(sp));
-    newTotals.manaRegen         = static_cast<int32>(std::floor(mp5));
-    newTotals.healthRegen       = static_cast<int32>(std::floor(hp5));
-    newTotals.blockValue        = static_cast<int32>(std::floor(bv));
+    newTotals.strength          = static_cast<int32>(std::floor(acc.str));
+    newTotals.agility           = static_cast<int32>(std::floor(acc.agi));
+    newTotals.stamina           = static_cast<int32>(std::floor(acc.sta));
+    newTotals.intellect         = static_cast<int32>(std::floor(acc.intel));
+    newTotals.spirit            = static_cast<int32>(std::floor(acc.spi));
+    newTotals.armor             = static_cast<int32>(std::floor(acc.armor));
+    newTotals.health            = static_cast<int32>(std::floor(acc.health));
+    newTotals.mana              = static_cast<int32>(std::floor(acc.mana));
+    newTotals.attackPower       = static_cast<int32>(std::floor(acc.ap));
+    newTotals.rangedAttackPower = static_cast<int32>(std::floor(acc.rap));
+    newTotals.spellPower        = static_cast<int32>(std::floor(acc.sp));
+    newTotals.manaRegen         = static_cast<int32>(std::floor(acc.mp5));
+    newTotals.healthRegen       = static_cast<int32>(std::floor(acc.hp5));
+    newTotals.blockValue        = static_cast<int32>(std::floor(acc.bv));
     for (uint32 cr = 0; cr < MAX_COMBAT_RATING; ++cr)
-        newTotals.ratings[cr] = static_cast<int32>(std::floor(ratings[cr]));
+        newTotals.ratings[cr] = static_cast<int32>(std::floor(acc.ratings[cr]));
 
     AttuneStatTotals& oldTotals = _appliedStats[player->GetGUID()];
     ApplyStatDelta(player, oldTotals, newTotals);
@@ -726,13 +844,12 @@ void SimpleAttuneMgr::OnCreatureKillCredit(Player* player, Creature* killed)
         if (!MatchesPrimaryArmorClass(player->getClass(), proto))
             continue;
 
-        // Anti-cheese while still allowing old-raid farming: mob must be within MaxMobLevelBelowItem of the ITEM's level
         uint32 itemReqLvl = GetEffectiveRequiredLevel(proto);
         if (itemReqLvl > _maxMobLevelBelowItem && mobLvl + _maxMobLevelBelowItem < itemReqLvl)
             continue;
 
-        uint32 entry = proto->ItemId;
-        auto& prog = map[entry];
+        AttuneKey key{ proto->ItemId, item->GetItemRandomPropertyId() };
+        auto& prog = map[key];
         if (prog.attuned)
             continue;
 
@@ -748,12 +865,21 @@ void SimpleAttuneMgr::OnCreatureKillCredit(Player* player, Creature* killed)
             prog.attuned = true;
             anyNewlyAttuned = true;
 
-            ChatHandler(player->GetSession()).PSendSysMessage(
-                "|cff00ff88[SimpleAttune]|r {} attuned! ({}% stats permanently absorbed)",
-                BuildItemLink(proto), static_cast<int32>(std::round(_statPct * 100.0)));
+            if (key.randomPropId != 0)
+            {
+                ChatHandler(player->GetSession()).PSendSysMessage(
+                    "|cff00ff88[SimpleAttune]|r {} attuned! (base stats once + {}% random enchant absorbed)",
+                    BuildItemLink(proto, key.randomPropId), static_cast<int32>(std::round(_randomEnchantPct * 100.0)));
+            }
+            else
+            {
+                ChatHandler(player->GetSession()).PSendSysMessage(
+                    "|cff00ff88[SimpleAttune]|r {} attuned! ({}% stats permanently absorbed)",
+                    BuildItemLink(proto, 0), static_cast<int32>(std::round(_statPct * 100.0)));
+            }
         }
 
-        SyncSingleToClient(player, entry, prog);
+        SyncSingleToClient(player, key, prog);
     }
 
     if (anyNewlyAttuned)
@@ -780,7 +906,8 @@ void SimpleAttuneMgr::OnCompleteQuest(Player* player, Quest const* quest)
         if (!IsItemAttunableGlobally(proto))
             return;
 
-        auto& prog = map[itemId];
+        AttuneKey key{ itemId, 0 };
+        auto& prog = map[key];
         if (prog.attuned)
             return;
 
@@ -794,15 +921,15 @@ void SimpleAttuneMgr::OnCompleteQuest(Player* player, Quest const* quest)
         if (activeNow)
         {
             ChatHandler(player->GetSession()).PSendSysMessage(
-                "|cff00ff88[SimpleAttune]|r Quest reward attuned: {}", BuildItemLink(proto));
+                "|cff00ff88[SimpleAttune]|r Quest reward attuned: {}", BuildItemLink(proto, 0));
         }
         else
         {
             ChatHandler(player->GetSession()).PSendSysMessage(
-                "|cffffaa00[SimpleAttune]|r Quest reward attuned for account (inactive): {}", BuildItemLink(proto));
+                "|cffffaa00[SimpleAttune]|r Quest reward attuned for account (inactive): {}", BuildItemLink(proto, 0));
         }
 
-        SyncSingleToClient(player, itemId, prog);
+        SyncSingleToClient(player, key, prog);
     };
 
     for (uint32 i = 0; i < QUEST_REWARDS_COUNT; ++i)
@@ -823,19 +950,23 @@ void SimpleAttuneMgr::PrintStatsSummary(ChatHandler* handler, Player* player)
     auto const& map = GetOrLoadAccount(accountId);
     uint32 totalAttuned = 0;
     uint32 activeAttuned = 0;
-    for (auto const& [entry, prog] : map)
+    std::unordered_set<uint32> uniqueActiveBases;
+    for (auto const& [key, prog] : map)
     {
         if (!prog.attuned)
             continue;
         ++totalAttuned;
-        if (CanCharacterBenefitFromItem(player, sObjectMgr->GetItemTemplate(entry)))
+        if (CanCharacterBenefitFromItem(player, sObjectMgr->GetItemTemplate(key.itemEntry)))
+        {
             ++activeAttuned;
+            uniqueActiveBases.insert(key.itemEntry);
+        }
     }
 
     auto const& t = _appliedStats[player->GetGUID()];
     handler->PSendSysMessage("|cff00ff88=== SimpleAttune Summary ===|r");
-    handler->PSendSysMessage("Items Attuned: |cff00ff00{} active|r / {} total on account | XP Rate: |cffffff00{:.2f}x|r",
-        activeAttuned, totalAttuned, _xpRate);
+    handler->PSendSysMessage("Items Attuned: |cff00ff00{} active ({} unique bases)|r / {} total | XP Rate: |cffffff00{:.2f}x|r",
+        activeAttuned, uniqueActiveBases.size(), totalAttuned, _xpRate);
     handler->PSendSysMessage("Primary: +{} Str | +{} Agi | +{} Sta | +{} Int | +{} Spi | +{} Armor",
         t.strength, t.agility, t.stamina, t.intellect, t.spirit, t.armor);
     handler->PSendSysMessage("Power/Regen: +{} AP | +{} RAP | +{} SP | +{} MP5 | +{} HP5 | +{} BlockVal",
@@ -864,15 +995,16 @@ void SimpleAttuneMgr::PrintEquippedProgress(ChatHandler* handler, Player* player
         if (!IsItemAttunableGlobally(proto) || !MatchesPrimaryArmorClass(player->getClass(), proto))
             continue;
         any = true;
-        auto it = map.find(proto->ItemId);
+        AttuneKey key{ proto->ItemId, item->GetItemRandomPropertyId() };
+        auto it = map.find(key);
         if (it == map.end())
-            handler->PSendSysMessage("  {} : 0.00%", BuildItemLink(proto));
+            handler->PSendSysMessage("  {} : 0.00%", BuildItemLink(proto, key.randomPropId));
         else if (it->second.attuned)
-            handler->PSendSysMessage("  {} : |cff00ff00Attuned (active)|r", BuildItemLink(proto));
+            handler->PSendSysMessage("  {} : |cff00ff00Attuned (active)|r", BuildItemLink(proto, key.randomPropId));
         else
         {
             double pct = std::clamp(it->second.xp / std::max(1.0, it->second.xpRequired) * 100.0, 0.0, 99.99);
-            handler->PSendSysMessage("  {} : |cffffff00{:.2f}%|r", BuildItemLink(proto), pct);
+            handler->PSendSysMessage("  {} : |cffffff00{:.2f}%|r", BuildItemLink(proto, key.randomPropId), pct);
         }
     }
     if (!any)
@@ -895,7 +1027,7 @@ public:
     {
         sSimpleAttune->EnsureDatabaseTable();
         sSimpleAttune->BuildQuestMinLevelCache();
-        LOG_INFO("module", "[SimpleAttune] Loaded (enabled={}, xpRate={:.2f}x)",
+        LOG_INFO("module", "[SimpleAttune] Loaded v1.3.0 (enabled={}, xpRate={:.2f}x)",
             sSimpleAttune->IsEnabled(), sSimpleAttune->GetXPRate());
     }
 };
@@ -929,7 +1061,6 @@ public:
     {
         sSimpleAttune->OnCompleteQuest(player, quest);
     }
-
 };
 
 class SimpleAttuneCommandScript : public CommandScript

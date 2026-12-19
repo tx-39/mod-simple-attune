@@ -4,11 +4,30 @@
 #include "Define.h"
 #include "Player.h"
 #include <array>
-#include <unordered_map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class ChatHandler;
+
+struct AttuneKey
+{
+    uint32 itemEntry = 0;
+    int32 randomPropId = 0;
+
+    bool operator==(AttuneKey const& other) const
+    {
+        return itemEntry == other.itemEntry && randomPropId == other.randomPropId;
+    }
+};
+
+struct AttuneKeyHash
+{
+    std::size_t operator()(AttuneKey const& k) const noexcept
+    {
+        return (static_cast<std::size_t>(k.itemEntry) << 32) ^ static_cast<uint32>(k.randomPropId);
+    }
+};
 
 struct AttuneProgress
 {
@@ -67,7 +86,7 @@ public:
     void RecalculateAndApply(Player* player);
     void FlushAccount(uint32 accountId);
     void SyncAllToClient(Player* player);
-    void SyncSingleToClient(Player* player, uint32 itemEntry, AttuneProgress const& prog);
+    void SyncSingleToClient(Player* player, AttuneKey const& key, AttuneProgress const& prog);
 
     void PrintStatsSummary(ChatHandler* handler, Player* player);
     void PrintEquippedProgress(ChatHandler* handler, Player* player);
@@ -75,16 +94,19 @@ public:
 private:
     SimpleAttuneMgr() = default;
 
-    std::unordered_map<uint32, AttuneProgress>& GetOrLoadAccount(uint32 accountId);
+    using AccountAttuneMap = std::unordered_map<AttuneKey, AttuneProgress, AttuneKeyHash>;
+
+    AccountAttuneMap& GetOrLoadAccount(uint32 accountId);
     void SendAddonPayload(Player* player, std::string const& payload);
     void ApplyStatDelta(Player* player, AttuneStatTotals const& oldT, AttuneStatTotals const& newT);
-    std::string BuildItemLink(ItemTemplate const* proto) const;
+    std::string BuildItemLink(ItemTemplate const* proto, int32 randomPropId = 0) const;
 
     bool _enabled = true;
     uint32 _minQuality = ITEM_QUALITY_UNCOMMON;
     bool _allowWeapons = false;
     float _xpRate = 1.0f;
     double _statPct = 0.20;
+    double _randomEnchantPct = 0.10;
     double _armorPctCloth = 0.20;
     double _armorPctMisc = 0.20;
     double _armorPctLeather = 0.10;
@@ -96,7 +118,7 @@ private:
     uint32 _maxMobLevelBelowItem = 10;
 
     std::unordered_map<uint32, uint32> _questItemMinLevel;
-    std::unordered_map<uint32, std::unordered_map<uint32, AttuneProgress>> _accountData;
+    std::unordered_map<uint32, AccountAttuneMap> _accountData;
     std::unordered_map<ObjectGuid, AttuneStatTotals> _appliedStats;
 };
 

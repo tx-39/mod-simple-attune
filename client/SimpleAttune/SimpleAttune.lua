@@ -1,5 +1,5 @@
 local ADDON_PREFIX = "SATT"
-local itemData = {} -- [itemId] = { state = 1|2|3, bps = 0..10000 }
+local itemData = {} -- ["itemId:randomPropId"] = { state = 1|2|3, bps = 0..10000 }
 local slotBars = {}
 
 local INVALID_EQUIP_LOC = {
@@ -12,10 +12,17 @@ local INVALID_EQUIP_LOC = {
     INVTYPE_QUIVER = true,
 }
 
-local function GetItemIdFromLink(link)
+local function GetItemKeyFromLink(link)
     if not link then return nil end
-    local id = string.match(link, "item:(%d+)")
-    return id and tonumber(id) or nil
+    local id, rp = string.match(link, "item:(%d+):%-?%d*:%-?%d*:%-?%d*:%-?%d*:%-?%d*:(%-?%d*)")
+    if id then
+        return tostring(tonumber(id)) .. ":" .. tostring(tonumber(rp) or 0)
+    end
+    local simpleId = string.match(link, "item:(%d+)")
+    if simpleId then
+        return tostring(tonumber(simpleId)) .. ":0"
+    end
+    return nil
 end
 
 local function IsItemAttunableGlobally(link)
@@ -52,14 +59,12 @@ local function CanClassAttuneItem(link, tooltip)
 
     local _, _, _, itemLevel, itemMinLevel, _, itemSubType, _, equipLoc = GetItemInfo(link)
 
-    -- Cloaks and jewelry/off-hand frills are attunable by all classes
     if itemSubType == "Miscellaneous" or equipLoc == "INVTYPE_CLOAK" then
         return true
     end
 
     local _, classToken = UnitClass("player")
 
-    -- Shields & class relics
     if itemSubType == "Shields" then
         return classToken == "WARRIOR" or classToken == "PALADIN" or classToken == "SHAMAN"
     elseif itemSubType == "Idols" then
@@ -72,7 +77,6 @@ local function CanClassAttuneItem(link, tooltip)
         return classToken == "DEATHKNIGHT"
     end
 
-    -- Primary armor class rule (handles <40 Mail/Leather progression)
     local tierLvl = (itemMinLevel and itemMinLevel > 0) and itemMinLevel or ((itemLevel and itemLevel >= 45) and 40 or 1)
 
     if classToken == "MAGE" or classToken == "PRIEST" or classToken == "WARLOCK" then
@@ -102,10 +106,10 @@ local function AddAttuneTooltipLine(tooltip)
     if tooltip._simpleAttuneAdded then return end
     local _, link = tooltip:GetItem()
     if not link then return end
-    local itemId = GetItemIdFromLink(link)
-    if not itemId then return end
+    local key = GetItemKeyFromLink(link)
+    if not key then return end
 
-    local entry = itemData[itemId]
+    local entry = itemData[key]
     if entry then
         if entry.state == 2 then
             tooltip:AddLine("Attuned (active)", 0.2, 1.0, 0.4)
@@ -202,8 +206,8 @@ local function UpdateSlotBars()
         if bar then
             local link = GetInventoryItemLink("player", info[2])
             if link and CanClassAttuneItem(link, nil) then
-                local itemId = GetItemIdFromLink(link)
-                local entry = itemId and itemData[itemId]
+                local key = GetItemKeyFromLink(link)
+                local entry = key and itemData[key]
                 if entry and entry.state >= 2 then
                     bar.bg:Hide()
                     bar.fill:Hide()
@@ -258,16 +262,16 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2)
         elseif string.sub(arg2, 1, 2) == "S:" then
             local body = string.sub(arg2, 3)
             for token in string.gmatch(body, "[^;]+") do
-                local id, st, bps = string.match(token, "(%d+),(%d+),(%d+)")
+                local id, rp, st, bps = string.match(token, "(%d+):(%-?%d+),(%d+),(%d+)")
                 if id then
-                    itemData[tonumber(id)] = { state = tonumber(st), bps = tonumber(bps) }
+                    itemData[id .. ":" .. rp] = { state = tonumber(st), bps = tonumber(bps) }
                 end
             end
             UpdateSlotBars()
         elseif string.sub(arg2, 1, 2) == "U:" then
-            local id, st, bps = string.match(string.sub(arg2, 3), "(%d+),(%d+),(%d+)")
+            local id, rp, st, bps = string.match(string.sub(arg2, 3), "(%d+):(%-?%d+),(%d+),(%d+)")
             if id then
-                itemData[tonumber(id)] = { state = tonumber(st), bps = tonumber(bps) }
+                itemData[id .. ":" .. rp] = { state = tonumber(st), bps = tonumber(bps) }
                 UpdateSlotBars()
             end
         end
