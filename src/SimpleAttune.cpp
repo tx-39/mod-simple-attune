@@ -5,10 +5,12 @@
 #include "Creature.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "Group.h"
 #include "Item.h"
 #include "ItemEnchantmentMgr.h"
 #include "ItemTemplate.h"
 #include "Log.h"
+#include "Map.h"
 #include "ObjectMgr.h"
 #include "QuestDef.h"
 #include "ScriptMgr.h"
@@ -287,7 +289,23 @@ void SimpleAttuneMgr::LoadConfig()
     _armorPctShield        = std::clamp(static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.ArmorPct.Shield", 0.03f)), 0.0, 5.0);
     _attuneAllQuestRewards = sConfigMgr->GetOption<bool>("SimpleAttune.AttuneAllQuestRewards", true);
     _enforcePrimaryArmor   = sConfigMgr->GetOption<bool>("SimpleAttune.EnforcePrimaryArmor", true);
-    _maxMobLevelBelowItem  = sConfigMgr->GetOption<uint32>("SimpleAttune.MaxMobLevelBelowItem", 10);
+    _worldKillRange        = std::max(10.0f, sConfigMgr->GetOption<float>("SimpleAttune.WorldKillRange", 100.0f));
+
+    _rankMultNormal        = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.RankMult.Normal", 1.0f)));
+    _rankMultRare          = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.RankMult.Rare", 2.0f)));
+    _rankMultElite         = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.RankMult.Elite", 2.5f)));
+    _rankMultRareElite     = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.RankMult.RareElite", 3.0f)));
+    _rankMultBoss          = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.RankMult.Boss", 6.0f)));
+
+    _diffMultDungeon5N     = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.DiffMult.Dungeon5N", 1.25f)));
+    _diffMultDungeon5H     = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.DiffMult.Dungeon5H", 1.75f)));
+    _diffMultRaid10N       = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.DiffMult.Raid10N", 2.00f)));
+    _diffMultRaid15N       = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.DiffMult.Raid15N", 2.25f)));
+    _diffMultRaid10H       = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.DiffMult.Raid10H", 2.50f)));
+    _diffMultRaid25N       = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.DiffMult.Raid25N", 2.75f)));
+    _diffMultRaid25H       = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.DiffMult.Raid25H", 3.50f)));
+
+    _questXPMult           = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.QuestXPMult", 5.0f)));
 }
 
 void SimpleAttuneMgr::EnsureDatabaseTable()
@@ -305,11 +323,10 @@ void SimpleAttuneMgr::EnsureDatabaseTable()
         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
     );
 
-    // Seamless in-place migration for pre-v1.3.0 installs
     QueryResult colCheck = CharacterDatabase.Query("SHOW COLUMNS FROM `account_item_attune` LIKE 'random_prop_id'");
     if (!colCheck)
     {
-        LOG_INFO("module", "[SimpleAttune] Migrating account_item_attune schema to v1.3.0 (adding random_prop_id)...");
+        LOG_INFO("module", "[SimpleAttune] Migrating account_item_attune schema to v1.3.0+...");
         CharacterDatabase.DirectExecute(
             "ALTER TABLE `account_item_attune` "
             "  ADD COLUMN `random_prop_id` INT NOT NULL DEFAULT 0 AFTER `item_entry`, "
@@ -317,6 +334,14 @@ void SimpleAttuneMgr::EnsureDatabaseTable()
             "  ADD PRIMARY KEY (`account_id`, `item_entry`, `random_prop_id`);"
         );
     }
+
+    CharacterDatabase.DirectExecute(
+        "CREATE TABLE IF NOT EXISTS `character_attune_repeatable` ("
+        "  `guid` INT UNSIGNED NOT NULL,"
+        "  `quest_id` INT UNSIGNED NOT NULL,"
+        "  PRIMARY KEY (`guid`, `quest_id`)"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
+    );
 }
 
 void SimpleAttuneMgr::BuildQuestMinLevelCache()
@@ -483,6 +508,28 @@ double SimpleAttuneMgr::GetArmorPctForItem(ItemTemplate const* proto) const
         case ITEM_SUBCLASS_ARMOR_SHIELD:  return _armorPctShield;
         default:                          return _armorPctMisc;
     }
+}
+
+double SimpleAttuneMgr::GetInstanceDifficultyMultiplier(Map const* map) const
+{
+    if (!map)
+        return 1.0;
+
+    if (map->IsRaid())
+    {
+        if (map->IsHeroic())
+            return map->Is25ManRaid() ? _diffMultRaid25H : _diffMultRaid10H;
+        if (map->Is25ManRaid() || map->GetMaxPlayers() >= 25)
+            return _diffMultRaid25N;
+        if (map->GetMaxPlayers() >= 15)
+            return _diffMultRaid15N;
+        return _diffMultRaid10N;
+    }
+
+    if (map->IsDungeon())
+        return map->IsHeroic() ? _diffMultDungeon5H : _diffMultDungeon5N;
+
+    return 1.0;
 }
 
 std::string SimpleAttuneMgr::BuildItemLink(ItemTemplate const* proto, int32 randomPropId) const
@@ -709,7 +756,6 @@ void SimpleAttuneMgr::RecalculateAndApply(Player* player)
 
         double armorPct = GetArmorPctForItem(proto);
 
-        // 1. Base item stats (Armor, base ItemStat[], base On-Equip Spells) counted ONCE per unique base item_entry
         if (baseItemsCounted.insert(key.itemEntry).second)
         {
             if (proto->Armor > 0)
@@ -726,7 +772,6 @@ void SimpleAttuneMgr::RecalculateAndApply(Player* player)
             }
         }
 
-        // 2. Random enchant stats scaled by _randomEnchantPct (10% default) per attuned variant
         double randArmorPct = std::min(armorPct, _randomEnchantPct);
         if (key.randomPropId > 0)
         {
@@ -781,56 +826,13 @@ void SimpleAttuneMgr::RecalculateAndApply(Player* player)
     oldTotals = newTotals;
 }
 
-void SimpleAttuneMgr::OnLogin(Player* player)
+void SimpleAttuneMgr::AwardEquippedAttuneXP(Player* player, double xpGain)
 {
-    if (!_enabled || !IsRealPlayer(player))
-        return;
-    _appliedStats.erase(player->GetGUID());
-    RecalculateAndApply(player);
-    SyncAllToClient(player);
-}
-
-void SimpleAttuneMgr::OnLogout(Player* player)
-{
-    if (!IsRealPlayer(player))
-        return;
-    FlushAccount(player->GetSession()->GetAccountId());
-    _appliedStats.erase(player->GetGUID());
-}
-
-void SimpleAttuneMgr::OnLevelChanged(Player* player)
-{
-    if (!_enabled || !IsRealPlayer(player))
-        return;
-    RecalculateAndApply(player);
-    SyncAllToClient(player);
-}
-
-void SimpleAttuneMgr::OnCreatureKillCredit(Player* player, Creature* killed)
-{
-    if (!_enabled || !IsRealPlayer(player) || !killed)
-        return;
-    if (killed->IsCritter() || killed->IsTotem() || killed->IsPet())
+    if (!_enabled || !IsRealPlayer(player) || xpGain <= 0.0)
         return;
 
     uint32 accountId = player->GetSession()->GetAccountId();
     auto& map = GetOrLoadAccount(accountId);
-
-    uint32 mobLvl = killed->GetLevel();
-    double rankMult = 1.0;
-    if (CreatureTemplate const* cInfo = killed->GetCreatureTemplate())
-    {
-        switch (cInfo->rank)
-        {
-            case CREATURE_ELITE_ELITE:     rankMult = 2.5; break;
-            case CREATURE_ELITE_RAREELITE: rankMult = 3.0; break;
-            case CREATURE_ELITE_WORLDBOSS: rankMult = 5.0; break;
-            case CREATURE_ELITE_RARE:      rankMult = 2.0; break;
-            default: break;
-        }
-    }
-
-    double baseXpGain = (45.0 + static_cast<double>(mobLvl) * static_cast<double>(mobLvl) * 0.18) * rankMult * static_cast<double>(_xpRate);
     bool anyNewlyAttuned = false;
 
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
@@ -844,10 +846,6 @@ void SimpleAttuneMgr::OnCreatureKillCredit(Player* player, Creature* killed)
         if (!MatchesPrimaryArmorClass(player->getClass(), proto))
             continue;
 
-        uint32 itemReqLvl = GetEffectiveRequiredLevel(proto);
-        if (itemReqLvl > _maxMobLevelBelowItem && mobLvl + _maxMobLevelBelowItem < itemReqLvl)
-            continue;
-
         AttuneKey key{ proto->ItemId, item->GetItemRandomPropertyId() };
         auto& prog = map[key];
         if (prog.attuned)
@@ -856,7 +854,7 @@ void SimpleAttuneMgr::OnCreatureKillCredit(Player* player, Creature* killed)
         if (prog.xpRequired <= 1.0 || prog.xp == 0.0)
             prog.xpRequired = CalculateRequiredXP(proto);
 
-        prog.xp += baseXpGain;
+        prog.xp += xpGain;
         prog.dirty = true;
 
         if (prog.xp >= prog.xpRequired)
@@ -889,9 +887,191 @@ void SimpleAttuneMgr::OnCreatureKillCredit(Player* player, Creature* killed)
     }
 }
 
+void SimpleAttuneMgr::OnLogin(Player* player)
+{
+    if (!_enabled || !IsRealPlayer(player))
+        return;
+    _appliedStats.erase(player->GetGUID());
+    RecalculateAndApply(player);
+    SyncAllToClient(player);
+}
+
+void SimpleAttuneMgr::OnLogout(Player* player)
+{
+    if (!IsRealPlayer(player))
+        return;
+    FlushAccount(player->GetSession()->GetAccountId());
+    _appliedStats.erase(player->GetGUID());
+}
+
+void SimpleAttuneMgr::OnLevelChanged(Player* player)
+{
+    if (!_enabled || !IsRealPlayer(player))
+        return;
+    RecalculateAndApply(player);
+    SyncAllToClient(player);
+}
+
+void SimpleAttuneMgr::OnUnitDeath(Unit* unit, Unit* killer)
+{
+    if (!_enabled || !unit || !killer)
+        return;
+
+    Map* map = unit->GetMap();
+    if (!map)
+        return;
+
+    bool isPvpKill = unit->IsPlayer();
+    Creature* killedCreature = unit->ToCreature();
+
+    if (!isPvpKill)
+    {
+        if (!killedCreature)
+            return;
+        if (killedCreature->IsCritter() || killedCreature->IsTotem() || killedCreature->IsPet() || killedCreature->IsGuardian())
+            return;
+        if (CreatureTemplate const* cInfo = killedCreature->GetCreatureTemplate())
+        {
+            if (cInfo->flags_extra & CREATURE_FLAG_EXTRA_NO_XP)
+                return;
+        }
+    }
+
+    std::unordered_set<Player*> recipients;
+    bool inPveInstance = map->IsDungeon() || map->IsRaid();
+
+    auto considerPlayer = [&](Player* candidate)
+    {
+        if (!IsRealPlayer(candidate) || candidate == unit)
+            return;
+        if (candidate->GetMap() != map)
+            return;
+        if (isPvpKill && candidate->IsFriendlyTo(unit))
+            return;
+        if (!inPveInstance && !candidate->IsWithinDistInMap(unit, _worldKillRange))
+            return;
+        recipients.insert(candidate);
+    };
+
+    auto considerGroup = [&](Group* grp)
+    {
+        if (!grp)
+            return;
+        for (GroupReference* itr = grp->GetFirstMember(); itr != nullptr; itr = itr->next())
+            considerPlayer(itr->GetSource());
+    };
+
+    if (Player* killerPlayer = killer->GetCharmerOrOwnerPlayerOrPlayerItself())
+    {
+        if (Group* grp = killerPlayer->GetGroup())
+            considerGroup(grp);
+        else
+            considerPlayer(killerPlayer);
+    }
+
+    if (killedCreature)
+    {
+        if (Group* lootGrp = killedCreature->GetLootRecipientGroup())
+            considerGroup(lootGrp);
+        else if (Player* lootPlayer = killedCreature->GetLootRecipient())
+            considerPlayer(lootPlayer);
+    }
+
+    if (recipients.empty())
+        return;
+
+    uint32 victimLvl = std::max<uint32>(1, unit->GetLevel());
+    double rankMult = _rankMultNormal;
+    double diffMult = 1.0;
+
+    if (isPvpKill)
+    {
+        rankMult = _rankMultElite;
+        diffMult = 1.0;
+    }
+    else
+    {
+        diffMult = GetInstanceDifficultyMultiplier(map);
+        CreatureTemplate const* cInfo = killedCreature->GetCreatureTemplate();
+        if (killedCreature->IsDungeonBoss() || (cInfo && cInfo->rank == CREATURE_ELITE_WORLDBOSS))
+            rankMult = _rankMultBoss;
+        else if (cInfo)
+        {
+            switch (cInfo->rank)
+            {
+                case CREATURE_ELITE_ELITE:     rankMult = _rankMultElite; break;
+                case CREATURE_ELITE_RAREELITE: rankMult = _rankMultRareElite; break;
+                case CREATURE_ELITE_RARE:      rankMult = _rankMultRare; break;
+                default:                       rankMult = _rankMultNormal; break;
+            }
+        }
+    }
+
+    double xpGain = (45.0 + static_cast<double>(victimLvl) * static_cast<double>(victimLvl) * 0.18)
+        * rankMult * diffMult * static_cast<double>(_xpRate);
+
+    for (Player* recipient : recipients)
+        AwardEquippedAttuneXP(recipient, xpGain);
+}
+
 void SimpleAttuneMgr::OnCompleteQuest(Player* player, Quest const* quest)
 {
-    if (!_enabled || !_attuneAllQuestRewards || !IsRealPlayer(player) || !quest)
+    if (!_enabled || !IsRealPlayer(player) || !quest)
+        return;
+
+    // 1. Grant full Quest Attune XP to equipped gear (player-level independent!)
+    if (_questXPMult > 0.0)
+    {
+        bool grantQuestXp = true;
+        if (quest->IsRepeatable() && !quest->IsDailyOrWeekly())
+        {
+            uint32 charGuid = player->GetGUID().GetCounter();
+            uint32 questId = quest->GetQuestId();
+            QueryResult res = CharacterDatabase.Query(
+                "SELECT 1 FROM character_attune_repeatable WHERE guid = {} AND quest_id = {}", charGuid, questId);
+            if (res)
+            {
+                grantQuestXp = false;
+            }
+            else
+            {
+                CharacterDatabase.Execute(
+                    "INSERT IGNORE INTO character_attune_repeatable (guid, quest_id) VALUES ({}, {})", charGuid, questId);
+            }
+        }
+
+        if (grantQuestXp)
+        {
+            int32 rawLvl = quest->GetQuestLevel();
+            uint32 qLvl = rawLvl > 0
+                ? static_cast<uint32>(rawLvl)
+                : (quest->GetMinLevel() > 0 ? quest->GetMinLevel() : std::max<uint32>(1, player->GetLevel()));
+
+            double typeMult = 1.0;
+            switch (quest->GetType())
+            {
+                case 1:  // Group / Elite
+                case 81: // Dungeon
+                case 85: // Heroic
+                    typeMult = 1.5;
+                    break;
+                case 62: // Raid
+                case 88: // Raid (10)
+                case 89: // Raid (25)
+                    typeMult = 2.0;
+                    break;
+                default:
+                    break;
+            }
+
+            double questXp = (45.0 + static_cast<double>(qLvl) * static_cast<double>(qLvl) * 0.18)
+                * _questXPMult * typeMult * static_cast<double>(_xpRate);
+            AwardEquippedAttuneXP(player, questXp);
+        }
+    }
+
+    // 2. Auto-attune all eligible non-weapon quest rewards (including unchosen choices)
+    if (!_attuneAllQuestRewards)
         return;
 
     uint32 accountId = player->GetSession()->GetAccountId();
@@ -1027,8 +1207,19 @@ public:
     {
         sSimpleAttune->EnsureDatabaseTable();
         sSimpleAttune->BuildQuestMinLevelCache();
-        LOG_INFO("module", "[SimpleAttune] Loaded v1.3.0 (enabled={}, xpRate={:.2f}x)",
+        LOG_INFO("module", "[SimpleAttune] Loaded v1.4.0 (enabled={}, xpRate={:.2f}x)",
             sSimpleAttune->IsEnabled(), sSimpleAttune->GetXPRate());
+    }
+};
+
+class SimpleAttuneUnitScript : public UnitScript
+{
+public:
+    SimpleAttuneUnitScript() : UnitScript("SimpleAttuneUnitScript") { }
+
+    void OnUnitDeath(Unit* unit, Unit* killer) override
+    {
+        sSimpleAttune->OnUnitDeath(unit, killer);
     }
 };
 
@@ -1050,11 +1241,6 @@ public:
     void OnPlayerLevelChanged(Player* player, uint8 /*oldlevel*/) override
     {
         sSimpleAttune->OnLevelChanged(player);
-    }
-
-    void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
-    {
-        sSimpleAttune->OnCreatureKillCredit(player, killed);
     }
 
     void OnPlayerCompleteQuest(Player* player, Quest const* quest) override
@@ -1132,6 +1318,7 @@ public:
 void AddSC_simple_attune()
 {
     new SimpleAttuneWorldScript();
+    new SimpleAttuneUnitScript();
     new SimpleAttunePlayerScript();
     new SimpleAttuneCommandScript();
 }

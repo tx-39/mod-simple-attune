@@ -9,6 +9,7 @@
 #include <vector>
 
 class ChatHandler;
+class Map;
 
 struct AttuneKey
 {
@@ -76,13 +77,15 @@ public:
     bool CanCharacterBenefitFromItem(Player* player, ItemTemplate const* proto) const;
     double CalculateRequiredXP(ItemTemplate const* proto) const;
     double GetArmorPctForItem(ItemTemplate const* proto) const;
+    double GetInstanceDifficultyMultiplier(Map const* map) const;
 
     void OnLogin(Player* player);
     void OnLogout(Player* player);
     void OnLevelChanged(Player* player);
-    void OnCreatureKillCredit(Player* player, Creature* killed);
+    void OnUnitDeath(Unit* unit, Unit* killer);
     void OnCompleteQuest(Player* player, Quest const* quest);
 
+    void AwardEquippedAttuneXP(Player* player, double xpGain);
     void RecalculateAndApply(Player* player);
     void FlushAccount(uint32 accountId);
     void SyncAllToClient(Player* player);
@@ -115,7 +118,23 @@ private:
     double _armorPctShield = 0.03;
     bool _attuneAllQuestRewards = true;
     bool _enforcePrimaryArmor = true;
-    uint32 _maxMobLevelBelowItem = 10;
+    float _worldKillRange = 100.0f;
+
+    double _rankMultNormal = 1.0;
+    double _rankMultRare = 2.0;
+    double _rankMultElite = 2.5;
+    double _rankMultRareElite = 3.0;
+    double _rankMultBoss = 6.0;
+
+    double _diffMultDungeon5N = 1.25;
+    double _diffMultDungeon5H = 1.75;
+    double _diffMultRaid10N = 2.00;
+    double _diffMultRaid15N = 2.25;
+    double _diffMultRaid10H = 2.50;
+    double _diffMultRaid25N = 2.75;
+    double _diffMultRaid25H = 3.50;
+
+    double _questXPMult = 5.0;
 
     std::unordered_map<uint32, uint32> _questItemMinLevel;
     std::unordered_map<uint32, AccountAttuneMap> _accountData;

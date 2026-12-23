@@ -10,11 +10,15 @@ SimpleAttune.MinQuality = 2
 # Allow weapons to be attuned (0 = No [recommended], 1 = Yes)
 SimpleAttune.AllowWeapons = 0
 
-# Global XP gain multiplier (also adjustable live in-game via `.attune rate <value>`)
+# Global Attuned XP gain multiplier (also adjustable live in-game via `.attune rate <value>`)
 SimpleAttune.XPRate = 1.0
 
-# Percentage of non-armor stats permanently absorbed once attuned (0.20 = 20%)
+# Percentage of non-armor base stats permanently absorbed once attuned (0.20 = 20%)
 SimpleAttune.StatPct = 0.20
+
+# Percentage of random-enchant ("of Power", "of the Bear", etc.) stats absorbed per attuned variant
+# Base item stats (Armor, etc.) are still only counted ONCE per base item_entry.
+SimpleAttune.RandomEnchantPct = 0.10
 
 # Percentage of Armor stat permanently absorbed by armor subclass
 SimpleAttune.ArmorPct.Cloth   = 0.20
@@ -27,14 +31,29 @@ SimpleAttune.ArmorPct.Shield  = 0.03
 # Automatically attune ALL eligible quest rewards on quest turn-in (even unchosen choices)
 SimpleAttune.AttuneAllQuestRewards = 1
 
-# Maximum level gap below an item's effective level that a mob can be and still grant XP
-SimpleAttune.MaxMobLevelBelowItem = 10
-
 # Enforce primary armor class rules (Cloth->Cloth, Leather->Leather,
 # Hunter/Shaman->Leather<40 / Mail>=40, Warrior/Paladin->Mail<40 / Plate>=40, DK->Plate)
 # Cloaks, Jewelry, Shields, and Relics are always allowed for eligible classes.
 SimpleAttune.EnforcePrimaryArmor = 1
 
-# Percentage of random-enchant ("of Power", "of the Bear", etc.) stats absorbed per attuned variant
-# Base item stats (Armor, etc.) are still only counted ONCE per base item_entry.
-SimpleAttune.RandomEnchantPct = 0.10
+# Maximum distance (yards) for Open World & Battleground kill credit (Dungeons/Raids are instance-wide)
+SimpleAttune.WorldKillRange = 100.0
+
+# Creature Rank multipliers (PvP player kills use RankMult.Elite)
+SimpleAttune.RankMult.Normal    = 1.0
+SimpleAttune.RankMult.Rare      = 2.0
+SimpleAttune.RankMult.Elite     = 2.5
+SimpleAttune.RankMult.RareElite = 3.0
+SimpleAttune.RankMult.Boss      = 6.0
+
+# Instance Difficulty multipliers
+SimpleAttune.DiffMult.Dungeon5N = 1.25
+SimpleAttune.DiffMult.Dungeon5H = 1.75
+SimpleAttune.DiffMult.Raid10N   = 2.00
+SimpleAttune.DiffMult.Raid15N   = 2.25
+SimpleAttune.DiffMult.Raid10H   = 2.50
+SimpleAttune.DiffMult.Raid25N   = 2.75
+SimpleAttune.DiffMult.Raid25H   = 3.50
+
+# Quest completion Attune XP multiplier (in units of equal-level normal mob kills; 5.0 = 5 mobs)
+SimpleAttune.QuestXPMult = 5.0
