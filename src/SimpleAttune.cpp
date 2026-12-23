@@ -289,6 +289,7 @@ void SimpleAttuneMgr::LoadConfig()
     _armorPctShield        = std::clamp(static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.ArmorPct.Shield", 0.03f)), 0.0, 5.0);
     _attuneAllQuestRewards = sConfigMgr->GetOption<bool>("SimpleAttune.AttuneAllQuestRewards", true);
     _enforcePrimaryArmor   = sConfigMgr->GetOption<bool>("SimpleAttune.EnforcePrimaryArmor", true);
+    _splitXP               = sConfigMgr->GetOption<bool>("SimpleAttune.SplitXP", true);
     _worldKillRange        = std::max(10.0f, sConfigMgr->GetOption<float>("SimpleAttune.WorldKillRange", 100.0f));
 
     _rankMultNormal        = std::max(0.0, static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.RankMult.Normal", 1.0f)));
@@ -492,7 +493,15 @@ double SimpleAttuneMgr::CalculateRequiredXP(ItemTemplate const* proto) const
     if (!proto)
         return 100.0;
     double ilvl = static_cast<double>(std::max<uint32>(1, proto->ItemLevel));
-    return std::max(100.0, 200.0 + (ilvl * ilvl * 1.5));
+    double qualMult = 1.0;
+    switch (proto->Quality)
+    {
+        case ITEM_QUALITY_RARE:      qualMult = 1.5; break;
+        case ITEM_QUALITY_EPIC:      qualMult = 2.0; break;
+        case ITEM_QUALITY_LEGENDARY: qualMult = 3.0; break;
+        default:                     qualMult = 1.0; break;
+    }
+    return std::max(100.0, (200.0 + (ilvl * ilvl * 1.5)) * qualMult);
 }
 
 double SimpleAttuneMgr::GetArmorPctForItem(ItemTemplate const* proto) const
@@ -519,9 +528,11 @@ double SimpleAttuneMgr::GetInstanceDifficultyMultiplier(Map const* map) const
     {
         if (map->IsHeroic())
             return map->Is25ManRaid() ? _diffMultRaid25H : _diffMultRaid10H;
-        if (map->Is25ManRaid() || map->GetMaxPlayers() >= 25)
+        InstanceMap const* instMap = map->ToInstanceMap();
+        uint32 maxPlayers = instMap ? instMap->GetMaxPlayers() : 0;
+        if (map->Is25ManRaid() || maxPlayers >= 25)
             return _diffMultRaid25N;
-        if (map->GetMaxPlayers() >= 15)
+        if (maxPlayers >= 15)
             return _diffMultRaid15N;
         return _diffMultRaid10N;
     }
@@ -833,8 +844,8 @@ void SimpleAttuneMgr::AwardEquippedAttuneXP(Player* player, double xpGain)
 
     uint32 accountId = player->GetSession()->GetAccountId();
     auto& map = GetOrLoadAccount(accountId);
-    bool anyNewlyAttuned = false;
 
+    std::vector<std::pair<ItemTemplate const*, AttuneKey>> targets;
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
     {
         Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
@@ -847,6 +858,21 @@ void SimpleAttuneMgr::AwardEquippedAttuneXP(Player* player, double xpGain)
             continue;
 
         AttuneKey key{ proto->ItemId, item->GetItemRandomPropertyId() };
+        auto it = map.find(key);
+        if (it != map.end() && it->second.attuned)
+            continue;
+
+        targets.emplace_back(proto, key);
+    }
+
+    if (targets.empty())
+        return;
+
+    double perItemXp = _splitXP ? (xpGain / static_cast<double>(targets.size())) : xpGain;
+    bool anyNewlyAttuned = false;
+
+    for (auto const& [proto, key] : targets)
+    {
         auto& prog = map[key];
         if (prog.attuned)
             continue;
@@ -854,7 +880,7 @@ void SimpleAttuneMgr::AwardEquippedAttuneXP(Player* player, double xpGain)
         if (prog.xpRequired <= 1.0 || prog.xp == 0.0)
             prog.xpRequired = CalculateRequiredXP(proto);
 
-        prog.xp += xpGain;
+        prog.xp += perItemXp;
         prog.dirty = true;
 
         if (prog.xp >= prog.xpRequired)
@@ -1207,7 +1233,7 @@ public:
     {
         sSimpleAttune->EnsureDatabaseTable();
         sSimpleAttune->BuildQuestMinLevelCache();
-        LOG_INFO("module", "[SimpleAttune] Loaded v1.4.0 (enabled={}, xpRate={:.2f}x)",
+        LOG_INFO("module", "[SimpleAttune] Loaded v1.4.1 (enabled={}, xpRate={:.2f}x)",
             sSimpleAttune->IsEnabled(), sSimpleAttune->GetXPRate());
     }
 };

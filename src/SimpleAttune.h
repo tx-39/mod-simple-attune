@@ -118,6 +118,7 @@ private:
     double _armorPctShield = 0.03;
     bool _attuneAllQuestRewards = true;
     bool _enforcePrimaryArmor = true;
+    bool _splitXP = true;
     float _worldKillRange = 100.0f;
 
     double _rankMultNormal = 1.0;

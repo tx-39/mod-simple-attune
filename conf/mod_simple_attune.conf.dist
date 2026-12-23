@@ -57,3 +57,6 @@ SimpleAttune.DiffMult.Raid25H   = 3.50
 
 # Quest completion Attune XP multiplier (in units of equal-level normal mob kills; 5.0 = 5 mobs)
 SimpleAttune.QuestXPMult = 5.0
+
+# Split Attuned XP equally among all currently equipped unattuned items (1 = Yes, 0 = Full XP to each)
+SimpleAttune.SplitXP = 1
