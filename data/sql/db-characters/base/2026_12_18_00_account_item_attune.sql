@@ -14,3 +14,9 @@ CREATE TABLE IF NOT EXISTS `character_attune_repeatable` (
     `quest_id` INT UNSIGNED NOT NULL,
     PRIMARY KEY (`guid`, `quest_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `character_attune_rate` (
+    `guid` INT UNSIGNED NOT NULL,
+    `xp_rate` FLOAT NOT NULL DEFAULT 1.0,
+    PRIMARY KEY (`guid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

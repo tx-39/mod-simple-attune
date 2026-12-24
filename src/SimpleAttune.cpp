@@ -363,6 +363,14 @@ void SimpleAttuneMgr::EnsureDatabaseTable()
         "  PRIMARY KEY (`guid`, `quest_id`)"
         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
     );
+
+    CharacterDatabase.DirectExecute(
+        "CREATE TABLE IF NOT EXISTS `character_attune_rate` ("
+        "  `guid` INT UNSIGNED NOT NULL,"
+        "  `xp_rate` FLOAT NOT NULL DEFAULT 1.0,"
+        "  PRIMARY KEY (`guid`)"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
+    );
 }
 
 void SimpleAttuneMgr::BuildQuestMinLevelCache()
@@ -391,6 +399,45 @@ void SimpleAttuneMgr::BuildQuestMinLevelCache()
     }
 
     LOG_INFO("module", "[SimpleAttune] Cached quest minimum levels for {} reward items.", _questItemMinLevel.size());
+}
+
+float SimpleAttuneMgr::GetXPRateForPlayer(Player const* player) const
+{
+    if (player)
+    {
+        auto it = _charXPRates.find(player->GetGUID().GetCounter());
+        if (it != _charXPRates.end())
+            return it->second;
+    }
+    return _xpRate;
+}
+
+bool SimpleAttuneMgr::HasCharacterXPRate(Player const* player) const
+{
+    if (!player)
+        return false;
+    return _charXPRates.find(player->GetGUID().GetCounter()) != _charXPRates.end();
+}
+
+void SimpleAttuneMgr::SetCharacterXPRate(Player* player, float rate)
+{
+    if (!player)
+        return;
+    uint32 guid = player->GetGUID().GetCounter();
+    _charXPRates[guid] = rate;
+    CharacterDatabase.Execute(
+        "INSERT INTO character_attune_rate (guid, xp_rate) VALUES ({}, {:.4f}) "
+        "ON DUPLICATE KEY UPDATE xp_rate = VALUES(xp_rate)",
+        guid, rate);
+}
+
+void SimpleAttuneMgr::ClearCharacterXPRate(Player* player)
+{
+    if (!player)
+        return;
+    uint32 guid = player->GetGUID().GetCounter();
+    _charXPRates.erase(guid);
+    CharacterDatabase.Execute("DELETE FROM character_attune_rate WHERE guid = {}", guid);
 }
 
 bool SimpleAttuneMgr::IsRealPlayer(Player const* player) const
@@ -969,6 +1016,11 @@ void SimpleAttuneMgr::OnLogin(Player* player)
 {
     if (!_enabled || !IsRealPlayer(player))
         return;
+    uint32 guid = player->GetGUID().GetCounter();
+    _charXPRates.erase(guid);
+    if (QueryResult res = CharacterDatabase.Query("SELECT xp_rate FROM character_attune_rate WHERE guid = {}", guid))
+        _charXPRates[guid] = std::clamp(res->Fetch()[0].Get<float>(), 0.01f, 1000.0f);
+
     _appliedStats.erase(player->GetGUID());
     RecalculateAndApply(player);
     SyncAllToClient(player);
@@ -980,6 +1032,7 @@ void SimpleAttuneMgr::OnLogout(Player* player)
         return;
     FlushAccount(player->GetSession()->GetAccountId());
     _appliedStats.erase(player->GetGUID());
+    _charXPRates.erase(player->GetGUID().GetCounter());
 }
 
 void SimpleAttuneMgr::OnLevelChanged(Player* player)
@@ -1085,11 +1138,11 @@ void SimpleAttuneMgr::OnUnitDeath(Unit* unit, Unit* killer)
         }
     }
 
-    double xpGain = (45.0 + static_cast<double>(victimLvl) * static_cast<double>(victimLvl) * 0.18)
-        * rankMult * diffMult * static_cast<double>(_xpRate);
+    double baseXpGain = (45.0 + static_cast<double>(victimLvl) * static_cast<double>(victimLvl) * 0.18)
+        * rankMult * diffMult;
 
     for (Player* recipient : recipients)
-        AwardEquippedAttuneXP(recipient, xpGain);
+        AwardEquippedAttuneXP(recipient, baseXpGain * static_cast<double>(GetXPRateForPlayer(recipient)));
 }
 
 void SimpleAttuneMgr::OnCompleteQuest(Player* player, Quest const* quest)
@@ -1143,7 +1196,7 @@ void SimpleAttuneMgr::OnCompleteQuest(Player* player, Quest const* quest)
             }
 
             double questXp = (45.0 + static_cast<double>(qLvl) * static_cast<double>(qLvl) * 0.18)
-                * _questXPMult * typeMult * static_cast<double>(_xpRate);
+                * _questXPMult * typeMult * static_cast<double>(GetXPRateForPlayer(player));
             AwardEquippedAttuneXP(player, questXp);
         }
     }
@@ -1223,8 +1276,9 @@ void SimpleAttuneMgr::PrintStatsSummary(ChatHandler* handler, Player* player)
 
     auto const& t = _appliedStats[player->GetGUID()];
     handler->PSendSysMessage("|cff00ff88=== SimpleAttune Summary ===|r");
-    handler->PSendSysMessage("Items Attuned: |cff00ff00{} active ({} unique bases)|r / {} total | XP Rate: |cffffff00{:.2f}x|r",
-        activeAttuned, uniqueActiveBases.size(), totalAttuned, _xpRate);
+    handler->PSendSysMessage("Items Attuned: |cff00ff00{} active ({} unique bases)|r / {} total | XP Rate: |cffffff00{:.2f}x{}|r",
+        activeAttuned, uniqueActiveBases.size(), totalAttuned, GetXPRateForPlayer(player),
+        HasCharacterXPRate(player) ? " (override)" : "");
     handler->PSendSysMessage("Primary: +{} Str | +{} Agi | +{} Sta | +{} Int | +{} Spi | +{} Armor",
         t.strength, t.agility, t.stamina, t.intellect, t.spirit, t.armor);
     handler->PSendSysMessage("Power/Regen: +{} AP | +{} RAP | +{} SP | +{} MP5 | +{} HP5 | +{} BlockVal",
@@ -1287,7 +1341,7 @@ public:
     {
         sSimpleAttune->EnsureDatabaseTable();
         sSimpleAttune->BuildQuestMinLevelCache();
-        LOG_INFO("module", "[SimpleAttune] Loaded v1.4.3 (enabled={}, xpRate={:.2f}x)",
+        LOG_INFO("module", "[SimpleAttune] Loaded v1.4.4 (enabled={}, xpRate={:.2f}x)",
             sSimpleAttune->IsEnabled(), sSimpleAttune->GetXPRate());
     }
 };
@@ -1382,15 +1436,31 @@ public:
 
     static bool HandleRateCommand(ChatHandler* handler, Optional<float> newRate)
     {
+        Player* player = handler->GetPlayer();
+        if (!player)
+            return false;
+
         if (!newRate)
         {
-            handler->PSendSysMessage("|cff00ff88[SimpleAttune]|r Current Attune XP rate: |cffffff00{:.2f}x|r (Usage: .attune rate <number>)",
+            handler->PSendSysMessage("|cff00ff88[SimpleAttune]|r {}'s Attune XP rate: |cffffff00{:.2f}x{}|r (Server default: {:.2f}x | Usage: .attune rate <number>, or 0 to reset)",
+                player->GetName(), sSimpleAttune->GetXPRateForPlayer(player),
+                sSimpleAttune->HasCharacterXPRate(player) ? " (override)" : "",
                 sSimpleAttune->GetXPRate());
             return true;
         }
+
+        if (*newRate <= 0.0f)
+        {
+            sSimpleAttune->ClearCharacterXPRate(player);
+            handler->PSendSysMessage("|cff00ff88[SimpleAttune]|r Cleared {}'s personal XP rate override (now using server default |cffffff00{:.2f}x|r).",
+                player->GetName(), sSimpleAttune->GetXPRate());
+            return true;
+        }
+
         float val = std::clamp(*newRate, 0.01f, 1000.0f);
-        sSimpleAttune->SetXPRate(val);
-        handler->PSendSysMessage("|cff00ff88[SimpleAttune]|r Attune XP rate set to |cffffff00{:.2f}x|r (live!).", val);
+        sSimpleAttune->SetCharacterXPRate(player, val);
+        handler->PSendSysMessage("|cff00ff88[SimpleAttune]|r Set {}'s personal Attune XP rate to |cffffff00{:.2f}x|r (only affects this character; use .attune rate 0 to reset).",
+            player->GetName(), val);
         return true;
     }
 };

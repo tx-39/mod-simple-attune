@@ -21,7 +21,7 @@ A lightweight, zero-clutter, pure-C++ item attunement module for **AzerothCore 3
 - `.attune` / `.attune stats` — Display active/total attuned items and all permanent stat bonuses.
 - `.attune list` — Display Attuned XP progress for currently equipped eligible gear.
 - `.attune sync` — Recalculate stats and re-sync tooltip data to the client AddOn.
-- `.attune rate <value>` *(GM)* — Adjust the Attuned XP multiplier live without restarting.
+- `.attune rate <value>` *(GM)* — Adjust this character's personal Attuned XP multiplier live (`0` to reset to server default).
 
 ## Installation
 1. Clone this repository into `azerothcore-wotlk/modules/mod-simple-attune`.

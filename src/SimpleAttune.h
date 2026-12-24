@@ -74,7 +74,10 @@ public:
 
     bool IsEnabled() const { return _enabled; }
     float GetXPRate() const { return _xpRate; }
-    void SetXPRate(float rate) { _xpRate = rate; }
+    float GetXPRateForPlayer(Player const* player) const;
+    bool HasCharacterXPRate(Player const* player) const;
+    void SetCharacterXPRate(Player* player, float rate);
+    void ClearCharacterXPRate(Player* player);
 
     bool IsRealPlayer(Player const* player) const;
     bool IsItemAttunableGlobally(ItemTemplate const* proto) const;
@@ -147,6 +150,7 @@ private:
     std::unordered_map<uint32, uint32> _questItemMinLevel;
     std::unordered_map<uint32, AccountAttuneMap> _accountData;
     std::unordered_map<ObjectGuid, AttuneStatTotals> _appliedStats;
+    std::unordered_map<uint32, float> _charXPRates;
 };
 
 #define sSimpleAttune SimpleAttuneMgr::instance()
