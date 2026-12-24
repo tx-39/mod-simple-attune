@@ -568,8 +568,9 @@ std::string SimpleAttuneMgr::BuildItemLink(ItemTemplate const* proto, int32 rand
         }
     }
 
+    uint32 suffixFactor = (randomPropId < 0) ? GenerateEnchSuffixFactor(proto->ItemId) : 0;
     std::ostringstream ss;
-    ss << "|c" << qualityColors[q] << "|Hitem:" << proto->ItemId << ":0:0:0:0:0:" << randomPropId << ":0:0|h[" << displayName << "]|h|r";
+    ss << "|c" << qualityColors[q] << "|Hitem:" << proto->ItemId << ":0:0:0:0:0:" << randomPropId << ":" << suffixFactor << ":0|h[" << displayName << "]|h|r";
     return ss.str();
 }
 
@@ -845,7 +846,14 @@ void SimpleAttuneMgr::AwardEquippedAttuneXP(Player* player, double xpGain)
     uint32 accountId = player->GetSession()->GetAccountId();
     auto& map = GetOrLoadAccount(accountId);
 
-    std::vector<std::pair<ItemTemplate const*, AttuneKey>> targets;
+    struct AttuneTarget
+    {
+        Item* item;
+        ItemTemplate const* proto;
+        AttuneKey key;
+    };
+
+    std::vector<AttuneTarget> targets;
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
     {
         Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
@@ -862,7 +870,7 @@ void SimpleAttuneMgr::AwardEquippedAttuneXP(Player* player, double xpGain)
         if (it != map.end() && it->second.attuned)
             continue;
 
-        targets.emplace_back(proto, key);
+        targets.push_back({ item, proto, key });
     }
 
     if (targets.empty())
@@ -871,14 +879,14 @@ void SimpleAttuneMgr::AwardEquippedAttuneXP(Player* player, double xpGain)
     double perItemXp = _splitXP ? (xpGain / static_cast<double>(targets.size())) : xpGain;
     bool anyNewlyAttuned = false;
 
-    for (auto const& [proto, key] : targets)
+    for (auto const& target : targets)
     {
-        auto& prog = map[key];
+        auto& prog = map[target.key];
         if (prog.attuned)
             continue;
 
         if (prog.xpRequired <= 1.0 || prog.xp == 0.0)
-            prog.xpRequired = CalculateRequiredXP(proto);
+            prog.xpRequired = CalculateRequiredXP(target.proto);
 
         prog.xp += perItemXp;
         prog.dirty = true;
@@ -889,21 +897,28 @@ void SimpleAttuneMgr::AwardEquippedAttuneXP(Player* player, double xpGain)
             prog.attuned = true;
             anyNewlyAttuned = true;
 
-            if (key.randomPropId != 0)
+            // Close dungeon BoP trade & vendor refund windows upon first-time attunement
+            target.item->SetBinding(true);
+            if (target.item->IsBOPTradable())
+                target.item->ClearSoulboundTradeable(player);
+            if (target.item->IsRefundable())
+                target.item->SetNotRefundable(player);
+
+            if (target.key.randomPropId != 0)
             {
                 ChatHandler(player->GetSession()).PSendSysMessage(
                     "|cff00ff88[SimpleAttune]|r {} attuned! (base stats once + {}% random enchant absorbed)",
-                    BuildItemLink(proto, key.randomPropId), static_cast<int32>(std::round(_randomEnchantPct * 100.0)));
+                    BuildItemLink(target.proto, target.key.randomPropId), static_cast<int32>(std::round(_randomEnchantPct * 100.0)));
             }
             else
             {
                 ChatHandler(player->GetSession()).PSendSysMessage(
                     "|cff00ff88[SimpleAttune]|r {} attuned! ({}% stats permanently absorbed)",
-                    BuildItemLink(proto, 0), static_cast<int32>(std::round(_statPct * 100.0)));
+                    BuildItemLink(target.proto, 0), static_cast<int32>(std::round(_statPct * 100.0)));
             }
         }
 
-        SyncSingleToClient(player, key, prog);
+        SyncSingleToClient(player, target.key, prog);
     }
 
     if (anyNewlyAttuned)
@@ -1233,7 +1248,7 @@ public:
     {
         sSimpleAttune->EnsureDatabaseTable();
         sSimpleAttune->BuildQuestMinLevelCache();
-        LOG_INFO("module", "[SimpleAttune] Loaded v1.4.1 (enabled={}, xpRate={:.2f}x)",
+        LOG_INFO("module", "[SimpleAttune] Loaded v1.4.2 (enabled={}, xpRate={:.2f}x)",
             sSimpleAttune->IsEnabled(), sSimpleAttune->GetXPRate());
     }
 };
