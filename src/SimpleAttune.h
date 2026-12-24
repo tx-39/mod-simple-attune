@@ -54,6 +54,12 @@ struct AttuneStatTotals
     int32 manaRegen = 0;
     int32 healthRegen = 0;
     int32 blockValue = 0;
+    int32 resHoly = 0;
+    int32 resFire = 0;
+    int32 resNature = 0;
+    int32 resFrost = 0;
+    int32 resShadow = 0;
+    int32 resArcane = 0;
     std::array<int32, MAX_COMBAT_RATING> ratings{};
 };
 
@@ -109,6 +115,7 @@ private:
     bool _allowWeapons = false;
     float _xpRate = 1.0f;
     double _statPct = 0.20;
+    double _resistancePct = 0.20;
     double _randomEnchantPct = 0.10;
     double _armorPctCloth = 0.20;
     double _armorPctMisc = 0.20;

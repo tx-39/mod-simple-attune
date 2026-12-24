@@ -33,6 +33,7 @@ namespace
         double str = 0, agi = 0, sta = 0, intel = 0, spi = 0;
         double armor = 0, health = 0, mana = 0;
         double ap = 0, rap = 0, sp = 0, mp5 = 0, hp5 = 0, bv = 0;
+        double resHoly = 0, resFire = 0, resNature = 0, resFrost = 0, resShadow = 0, resArcane = 0;
         std::array<double, MAX_COMBAT_RATING> ratings{};
     };
 
@@ -123,7 +124,7 @@ namespace
         }
     }
 
-    void AccumulatePassiveSpell(StatAccumulator& acc, SpellInfo const* spellInfo, double pct, double armorPct)
+    void AccumulatePassiveSpell(StatAccumulator& acc, SpellInfo const* spellInfo, double pct, double armorPct, double resPct)
     {
         if (!spellInfo)
             return;
@@ -190,8 +191,13 @@ namespace
                     }
                     break;
                 case SPELL_AURA_MOD_RESISTANCE:
-                    if (eff.MiscValue & SPELL_SCHOOL_MASK_NORMAL)
-                        acc.armor += static_cast<double>(val) * armorPct;
+                    if (eff.MiscValue & SPELL_SCHOOL_MASK_NORMAL) acc.armor     += static_cast<double>(val) * armorPct;
+                    if (eff.MiscValue & SPELL_SCHOOL_MASK_HOLY)   acc.resHoly   += static_cast<double>(val) * resPct;
+                    if (eff.MiscValue & SPELL_SCHOOL_MASK_FIRE)   acc.resFire   += static_cast<double>(val) * resPct;
+                    if (eff.MiscValue & SPELL_SCHOOL_MASK_NATURE) acc.resNature += static_cast<double>(val) * resPct;
+                    if (eff.MiscValue & SPELL_SCHOOL_MASK_FROST)  acc.resFrost  += static_cast<double>(val) * resPct;
+                    if (eff.MiscValue & SPELL_SCHOOL_MASK_SHADOW) acc.resShadow += static_cast<double>(val) * resPct;
+                    if (eff.MiscValue & SPELL_SCHOOL_MASK_ARCANE) acc.resArcane += static_cast<double>(val) * resPct;
                     break;
                 case SPELL_AURA_MOD_INCREASE_HEALTH:
                     acc.health += scaled;
@@ -207,7 +213,7 @@ namespace
         acc.sp += spellSpMax;
     }
 
-    void AccumulateEnchantEntry(StatAccumulator& acc, SpellItemEnchantmentEntry const* ench, int32 overrideAmount, double pct, double armorPct)
+    void AccumulateEnchantEntry(StatAccumulator& acc, SpellItemEnchantmentEntry const* ench, int32 overrideAmount, double pct, double armorPct, double resPct)
     {
         if (!ench)
             return;
@@ -226,12 +232,24 @@ namespace
             }
             else if (eType == ITEM_ENCHANTMENT_TYPE_EQUIP_SPELL)
             {
-                AccumulatePassiveSpell(acc, sSpellMgr->GetSpellInfo(arg), pct, armorPct);
+                AccumulatePassiveSpell(acc, sSpellMgr->GetSpellInfo(arg), pct, armorPct, resPct);
             }
             else if (eType == ITEM_ENCHANTMENT_TYPE_RESISTANCE)
             {
-                if (arg == SPELL_SCHOOL_NORMAL && amt > 0)
-                    acc.armor += static_cast<double>(amt) * armorPct;
+                if (amt > 0)
+                {
+                    switch (arg)
+                    {
+                        case SPELL_SCHOOL_NORMAL: acc.armor     += static_cast<double>(amt) * armorPct; break;
+                        case SPELL_SCHOOL_HOLY:   acc.resHoly   += static_cast<double>(amt) * resPct; break;
+                        case SPELL_SCHOOL_FIRE:   acc.resFire   += static_cast<double>(amt) * resPct; break;
+                        case SPELL_SCHOOL_NATURE: acc.resNature += static_cast<double>(amt) * resPct; break;
+                        case SPELL_SCHOOL_FROST:  acc.resFrost  += static_cast<double>(amt) * resPct; break;
+                        case SPELL_SCHOOL_SHADOW: acc.resShadow += static_cast<double>(amt) * resPct; break;
+                        case SPELL_SCHOOL_ARCANE: acc.resArcane += static_cast<double>(amt) * resPct; break;
+                        default: break;
+                    }
+                }
             }
         }
     }
@@ -240,7 +258,8 @@ namespace
     {
         if (!proto)
             return false;
-        if (proto->Armor > 0)
+        if (proto->Armor > 0 || proto->HolyRes > 0 || proto->FireRes > 0 || proto->NatureRes > 0 ||
+            proto->FrostRes > 0 || proto->ShadowRes > 0 || proto->ArcaneRes > 0)
             return true;
         if (proto->RandomProperty != 0 || proto->RandomSuffix != 0)
             return true;
@@ -280,6 +299,7 @@ void SimpleAttuneMgr::LoadConfig()
     _allowWeapons          = sConfigMgr->GetOption<bool>("SimpleAttune.AllowWeapons", false);
     _xpRate                = std::max(0.01f, sConfigMgr->GetOption<float>("SimpleAttune.XPRate", 1.0f));
     _statPct               = std::clamp(static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.StatPct", 0.20f)), 0.0, 5.0);
+    _resistancePct         = std::clamp(static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.ResistancePct", 0.20f)), 0.0, 5.0);
     _randomEnchantPct      = std::clamp(static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.RandomEnchantPct", 0.10f)), 0.0, 5.0);
     _armorPctCloth         = std::clamp(static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.ArmorPct.Cloth", 0.20f)), 0.0, 5.0);
     _armorPctMisc          = std::clamp(static_cast<double>(sConfigMgr->GetOption<float>("SimpleAttune.ArmorPct.Misc", 0.20f)), 0.0, 5.0);
@@ -716,6 +736,12 @@ void SimpleAttuneMgr::ApplyStatDelta(Player* player, AttuneStatTotals const& old
     applyFlat(UNIT_MOD_STAT_INTELLECT, BASE_VALUE,  newT.intellect - oldT.intellect);
     applyFlat(UNIT_MOD_STAT_SPIRIT,    BASE_VALUE,  newT.spirit - oldT.spirit);
     applyFlat(UNIT_MOD_ARMOR,          TOTAL_VALUE, newT.armor - oldT.armor);
+    applyFlat(UNIT_MOD_RESISTANCE_HOLY,   TOTAL_VALUE, newT.resHoly   - oldT.resHoly);
+    applyFlat(UNIT_MOD_RESISTANCE_FIRE,   TOTAL_VALUE, newT.resFire   - oldT.resFire);
+    applyFlat(UNIT_MOD_RESISTANCE_NATURE, TOTAL_VALUE, newT.resNature - oldT.resNature);
+    applyFlat(UNIT_MOD_RESISTANCE_FROST,  TOTAL_VALUE, newT.resFrost  - oldT.resFrost);
+    applyFlat(UNIT_MOD_RESISTANCE_SHADOW, TOTAL_VALUE, newT.resShadow - oldT.resShadow);
+    applyFlat(UNIT_MOD_RESISTANCE_ARCANE, TOTAL_VALUE, newT.resArcane - oldT.resArcane);
     applyFlat(UNIT_MOD_HEALTH,         BASE_VALUE,  newT.health - oldT.health);
     applyFlat(UNIT_MOD_MANA,           BASE_VALUE,  newT.mana - oldT.mana);
     applyFlat(UNIT_MOD_ATTACK_POWER,        TOTAL_VALUE, newT.attackPower - oldT.attackPower);
@@ -770,8 +796,13 @@ void SimpleAttuneMgr::RecalculateAndApply(Player* player)
 
         if (baseItemsCounted.insert(key.itemEntry).second)
         {
-            if (proto->Armor > 0)
-                acc.armor += static_cast<double>(proto->Armor) * armorPct;
+            if (proto->Armor > 0)     acc.armor     += static_cast<double>(proto->Armor) * armorPct;
+            if (proto->HolyRes > 0)   acc.resHoly   += static_cast<double>(proto->HolyRes) * _resistancePct;
+            if (proto->FireRes > 0)   acc.resFire   += static_cast<double>(proto->FireRes) * _resistancePct;
+            if (proto->NatureRes > 0) acc.resNature += static_cast<double>(proto->NatureRes) * _resistancePct;
+            if (proto->FrostRes > 0)  acc.resFrost  += static_cast<double>(proto->FrostRes) * _resistancePct;
+            if (proto->ShadowRes > 0) acc.resShadow += static_cast<double>(proto->ShadowRes) * _resistancePct;
+            if (proto->ArcaneRes > 0) acc.resArcane += static_cast<double>(proto->ArcaneRes) * _resistancePct;
 
             for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
                 AccumulateItemStat(acc, proto->ItemStat[i].ItemStatType, proto->ItemStat[i].ItemStatValue, _statPct);
@@ -780,7 +811,7 @@ void SimpleAttuneMgr::RecalculateAndApply(Player* player)
             {
                 if (proto->Spells[s].SpellId <= 0 || proto->Spells[s].SpellTrigger != ITEM_SPELLTRIGGER_ON_EQUIP)
                     continue;
-                AccumulatePassiveSpell(acc, sSpellMgr->GetSpellInfo(proto->Spells[s].SpellId), _statPct, armorPct);
+                AccumulatePassiveSpell(acc, sSpellMgr->GetSpellInfo(proto->Spells[s].SpellId), _statPct, armorPct, _resistancePct);
             }
         }
 
@@ -793,7 +824,7 @@ void SimpleAttuneMgr::RecalculateAndApply(Player* player)
                 {
                     if (!enchId)
                         continue;
-                    AccumulateEnchantEntry(acc, sSpellItemEnchantmentStore.LookupEntry(enchId), 0, _randomEnchantPct, randArmorPct);
+                    AccumulateEnchantEntry(acc, sSpellItemEnchantmentStore.LookupEntry(enchId), 0, _randomEnchantPct, randArmorPct, _randomEnchantPct);
                 }
             }
         }
@@ -809,7 +840,7 @@ void SimpleAttuneMgr::RecalculateAndApply(Player* player)
                     if (!enchId || !allocPct)
                         continue;
                     int32 val = static_cast<int32>((allocPct * factor) / 10000);
-                    AccumulateEnchantEntry(acc, sSpellItemEnchantmentStore.LookupEntry(enchId), val, _randomEnchantPct, randArmorPct);
+                    AccumulateEnchantEntry(acc, sSpellItemEnchantmentStore.LookupEntry(enchId), val, _randomEnchantPct, randArmorPct, _randomEnchantPct);
                 }
             }
         }
@@ -830,6 +861,12 @@ void SimpleAttuneMgr::RecalculateAndApply(Player* player)
     newTotals.manaRegen         = static_cast<int32>(std::floor(acc.mp5));
     newTotals.healthRegen       = static_cast<int32>(std::floor(acc.hp5));
     newTotals.blockValue        = static_cast<int32>(std::floor(acc.bv));
+    newTotals.resHoly           = static_cast<int32>(std::floor(acc.resHoly));
+    newTotals.resFire           = static_cast<int32>(std::floor(acc.resFire));
+    newTotals.resNature         = static_cast<int32>(std::floor(acc.resNature));
+    newTotals.resFrost          = static_cast<int32>(std::floor(acc.resFrost));
+    newTotals.resShadow         = static_cast<int32>(std::floor(acc.resShadow));
+    newTotals.resArcane         = static_cast<int32>(std::floor(acc.resArcane));
     for (uint32 cr = 0; cr < MAX_COMBAT_RATING; ++cr)
         newTotals.ratings[cr] = static_cast<int32>(std::floor(acc.ratings[cr]));
 
@@ -1199,6 +1236,8 @@ void SimpleAttuneMgr::PrintStatsSummary(ChatHandler* handler, Player* player)
     handler->PSendSysMessage("Defense: +{} Def | +{} Dodge | +{} Parry | +{} Block | +{} Exp | +{} ArP | +{} Resil",
         t.ratings[CR_DEFENSE_SKILL], t.ratings[CR_DODGE], t.ratings[CR_PARRY], t.ratings[CR_BLOCK],
         t.ratings[CR_EXPERTISE], t.ratings[CR_ARMOR_PENETRATION], t.ratings[CR_CRIT_TAKEN_MELEE]);
+    handler->PSendSysMessage("Resistances: +{} Fire | +{} Nature | +{} Frost | +{} Shadow | +{} Arcane | +{} Holy",
+        t.resFire, t.resNature, t.resFrost, t.resShadow, t.resArcane, t.resHoly);
 }
 
 void SimpleAttuneMgr::PrintEquippedProgress(ChatHandler* handler, Player* player)
@@ -1248,7 +1287,7 @@ public:
     {
         sSimpleAttune->EnsureDatabaseTable();
         sSimpleAttune->BuildQuestMinLevelCache();
-        LOG_INFO("module", "[SimpleAttune] Loaded v1.4.2 (enabled={}, xpRate={:.2f}x)",
+        LOG_INFO("module", "[SimpleAttune] Loaded v1.4.3 (enabled={}, xpRate={:.2f}x)",
             sSimpleAttune->IsEnabled(), sSimpleAttune->GetXPRate());
     }
 };

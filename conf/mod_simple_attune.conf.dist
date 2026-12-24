@@ -60,3 +60,6 @@ SimpleAttune.QuestXPMult = 5.0
 
 # Split Attuned XP equally among all currently equipped unattuned items (1 = Yes, 0 = Full XP to each)
 SimpleAttune.SplitXP = 1
+
+# Percentage of magic Resistances (Fire, Frost, Nature, Shadow, Arcane, Holy) absorbed (0.20 = 20%)
+SimpleAttune.ResistancePct = 0.20
