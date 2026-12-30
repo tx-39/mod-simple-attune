@@ -54,7 +54,7 @@ Also verified working alongside `mod-solo-lfg` and `mod-aoe-loot`.
 1. Clone this repository into your AzerothCore `modules/` directory:
    ```bash
    cd azerothcore-wotlk/modules
-   git clone https://github.com/<YOUR_GITHUB_USERNAME>/mod-simple-attune.git
+   git clone https://github.com/tx-39/mod-simple-attune.git
    ```
 2. Recompile AzerothCore (bare-metal CMake or `docker compose build`).
 3. Copy `conf/mod_simple_attune.conf.dist` to your server's `etc/modules/mod_simple_attune.conf` and tweak any rates/percentages to taste.
