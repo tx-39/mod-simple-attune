@@ -2,6 +2,9 @@ local ADDON_PREFIX = "SATT"
 local itemData = {} -- ["itemId:randomPropId"] = { state = 1|2|3, bps = 0..10000 }
 local slotBars = {}
 
+local scanTooltip = CreateFrame("GameTooltip", "SimpleAttuneScanTooltip", nil, "GameTooltipTemplate")
+scanTooltip:SetOwner(WorldFrame, "ANCHOR_NONE")
+
 local INVALID_EQUIP_LOC = {
     [""] = true,
     INVTYPE_NON_EQUIP = true,
@@ -25,13 +28,77 @@ local function GetItemKeyFromLink(link)
     return nil
 end
 
-local function IsItemAttunableGlobally(link)
+local function IsEligibleArmorSlot(link)
     if not link then return false end
     local _, _, quality, _, _, itemType, _, _, equipLoc = GetItemInfo(link)
     if not quality or quality < 2 then return false end
     if itemType ~= "Armor" then return false end
     if not equipLoc or INVALID_EQUIP_LOC[equipLoc] then return false end
     return true
+end
+
+local function TooltipHasPassiveStatEquipLine(tooltip)
+    if not tooltip then return false end
+    local name = tooltip:GetName()
+    if not name then return false end
+    local numLines = tooltip:NumLines()
+    for i = 2, numLines do
+        local left = _G[name .. "TextLeft" .. i]
+        if left then
+            local text = left:GetText()
+            if text and string.find(text, "^Equip: ") then
+                local low = string.lower(text)
+                -- Ignore proc / conditional / temporary duration effects
+                if not string.find(low, "chance")
+                   and not string.find(low, "for %d+ sec")
+                   and not string.find(low, "cooldown")
+                   and not string.find(low, "when ")
+                   and not string.find(low, "whenever ")
+                   and not string.find(low, "attacks ")
+                   and not string.find(low, "casts ") then
+                    if string.find(low, "attack power")
+                       or string.find(low, "spell power")
+                       or string.find(low, "damage and healing")
+                       or string.find(low, "healing done")
+                       or string.find(low, "rating by %d+")
+                       or string.find(low, "mana per 5")
+                       or string.find(low, "health per 5")
+                       or string.find(low, "block value")
+                       or string.find(low, "armor by %d+")
+                       or string.find(low, "resistance") then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function HasAttunableStatsClient(link, tooltip)
+    if not link then return false end
+
+    -- 1. Check native WoW 3.3.5a GetItemStats (covers Armor, Resistances, Primary Stats, Ratings, Random Enchants)
+    local stats = GetItemStats(link)
+    if stats then
+        for k, v in pairs(stats) do
+            if type(v) == "number" and v > 0
+               and not string.find(k, "^EMPTY_SOCKET_")
+               and k ~= "ITEM_MOD_DAMAGE_PER_SECOND_SHORT"
+               and k ~= "ITEM_MOD_SPELL_PENETRATION_SHORT" then
+                return true
+            end
+        end
+    end
+
+    -- 2. Fallback: scan green passive "Equip: ..." stat lines (legacy AP/SP/MP5/HP5/Rating spells)
+    if tooltip then
+        return TooltipHasPassiveStatEquipLine(tooltip)
+    else
+        scanTooltip:ClearLines()
+        scanTooltip:SetHyperlink(link)
+        return TooltipHasPassiveStatEquipLine(scanTooltip)
+    end
 end
 
 local function IsRestrictedToOtherClass(tooltip)
@@ -54,7 +121,8 @@ local function IsRestrictedToOtherClass(tooltip)
 end
 
 local function CanClassAttuneItem(link, tooltip)
-    if not IsItemAttunableGlobally(link) then return false end
+    if not IsEligibleArmorSlot(link) then return false end
+    if not HasAttunableStatsClient(link, tooltip) then return false end
     if IsRestrictedToOtherClass(tooltip) then return false end
 
     local _, _, _, itemLevel, itemMinLevel, _, itemSubType, _, equipLoc = GetItemInfo(link)
@@ -125,7 +193,7 @@ local function AddAttuneTooltipLine(tooltip)
             if CanClassAttuneItem(link, tooltip) then
                 local pct = string.format("%.2f%%", (entry.bps or 0) / 100.0)
                 tooltip:AddDoubleLine("Attuned XP", pct, 0.68, 0.56, 1.0, 0.55, 0.95, 0.55)
-            elseif IsItemAttunableGlobally(link) then
+            elseif IsEligibleArmorSlot(link) and HasAttunableStatsClient(link, tooltip) then
                 tooltip:AddLine("Not Attuned (other class)", 0.60, 0.68, 0.78)
             end
             tooltip._simpleAttuneAdded = true
@@ -133,12 +201,21 @@ local function AddAttuneTooltipLine(tooltip)
             return
         end
     else
+        if not IsEligibleArmorSlot(link) then return end
+
+        if not HasAttunableStatsClient(link, tooltip) then
+            tooltip:AddLine("No Attunable Stats", 0.55, 0.55, 0.55)
+            tooltip._simpleAttuneAdded = true
+            tooltip:Show()
+            return
+        end
+
         if CanClassAttuneItem(link, tooltip) then
             tooltip:AddDoubleLine("Attuned XP", "0.00%", 0.68, 0.56, 1.0, 0.75, 0.75, 0.75)
             tooltip._simpleAttuneAdded = true
             tooltip:Show()
             return
-        elseif IsItemAttunableGlobally(link) then
+        else
             tooltip:AddLine("Not Attuned (other class)", 0.60, 0.68, 0.78)
             tooltip._simpleAttuneAdded = true
             tooltip:Show()

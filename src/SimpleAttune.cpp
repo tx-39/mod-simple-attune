@@ -254,6 +254,50 @@ namespace
         }
     }
 
+    bool IsSupportedItemStat(uint32 statType)
+    {
+        switch (statType)
+        {
+            case ITEM_MOD_MANA:
+            case ITEM_MOD_HEALTH:
+            case ITEM_MOD_AGILITY:
+            case ITEM_MOD_STRENGTH:
+            case ITEM_MOD_INTELLECT:
+            case ITEM_MOD_SPIRIT:
+            case ITEM_MOD_STAMINA:
+            case ITEM_MOD_DEFENSE_SKILL_RATING:
+            case ITEM_MOD_DODGE_RATING:
+            case ITEM_MOD_PARRY_RATING:
+            case ITEM_MOD_BLOCK_RATING:
+            case ITEM_MOD_HIT_MELEE_RATING:
+            case ITEM_MOD_HIT_RANGED_RATING:
+            case ITEM_MOD_HIT_SPELL_RATING:
+            case ITEM_MOD_CRIT_MELEE_RATING:
+            case ITEM_MOD_CRIT_RANGED_RATING:
+            case ITEM_MOD_CRIT_SPELL_RATING:
+            case ITEM_MOD_HASTE_MELEE_RATING:
+            case ITEM_MOD_HASTE_RANGED_RATING:
+            case ITEM_MOD_HASTE_SPELL_RATING:
+            case ITEM_MOD_HIT_RATING:
+            case ITEM_MOD_CRIT_RATING:
+            case ITEM_MOD_RESILIENCE_RATING:
+            case ITEM_MOD_HASTE_RATING:
+            case ITEM_MOD_EXPERTISE_RATING:
+            case ITEM_MOD_ATTACK_POWER:
+            case ITEM_MOD_RANGED_ATTACK_POWER:
+            case ITEM_MOD_MANA_REGENERATION:
+            case ITEM_MOD_ARMOR_PENETRATION_RATING:
+            case ITEM_MOD_SPELL_POWER:
+            case ITEM_MOD_SPELL_HEALING_DONE:
+            case ITEM_MOD_SPELL_DAMAGE_DONE:
+            case ITEM_MOD_HEALTH_REGEN:
+            case ITEM_MOD_BLOCK_VALUE:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     bool HasAttunableStats(ItemTemplate const* proto)
     {
         if (!proto)
@@ -265,7 +309,7 @@ namespace
             return true;
         for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
         {
-            if (proto->ItemStat[i].ItemStatValue > 0)
+            if (proto->ItemStat[i].ItemStatValue > 0 && IsSupportedItemStat(proto->ItemStat[i].ItemStatType))
                 return true;
         }
         for (uint32 s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
@@ -278,8 +322,15 @@ namespace
             for (uint8 e = 0; e < MAX_SPELL_EFFECTS; ++e)
             {
                 SpellEffectInfo const& eff = spellInfo->Effects[e];
-                if (eff.Effect == SPELL_EFFECT_APPLY_AURA && IsPassiveStatAura(eff.ApplyAuraName) && eff.CalcValue() > 0)
-                    return true;
+                if (eff.Effect != SPELL_EFFECT_APPLY_AURA || !IsPassiveStatAura(eff.ApplyAuraName) || eff.CalcValue() <= 0)
+                    continue;
+                if (eff.ApplyAuraName == SPELL_AURA_MOD_DAMAGE_DONE &&
+                    (eff.MiscValue & SPELL_SCHOOL_MASK_MAGIC) != SPELL_SCHOOL_MASK_MAGIC)
+                    continue;
+                if ((eff.ApplyAuraName == SPELL_AURA_MOD_POWER_REGEN || eff.ApplyAuraName == SPELL_AURA_MOD_INCREASE_ENERGY) &&
+                    eff.MiscValue != POWER_MANA)
+                    continue;
+                return true;
             }
         }
         return false;
@@ -1341,7 +1392,7 @@ public:
     {
         sSimpleAttune->EnsureDatabaseTable();
         sSimpleAttune->BuildQuestMinLevelCache();
-        LOG_INFO("module", "[SimpleAttune] Loaded v1.4.4 (enabled={}, xpRate={:.2f}x)",
+        LOG_INFO("module", "[SimpleAttune] Loaded v1.4.5 (enabled={}, xpRate={:.2f}x)",
             sSimpleAttune->IsEnabled(), sSimpleAttune->GetXPRate());
     }
 };
