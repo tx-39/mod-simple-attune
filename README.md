@@ -2,7 +2,7 @@
 
 A lightweight, zero-clutter, pure-C++ item attunement module for **AzerothCore 3.3.5a** (inspired by Synastria's item attunement mechanic, built from scratch as an independent open-source project), paired with a featherweight **zero-`.MPQ`** client AddOn for live tooltip progress and Character Sheet progress bars.
 
-No core patches. No Lua engine required. No custom `.MPQ` or `Wow.exe` edits.
+No core patches. No server-side Lua engine (Eluna/ALE) required. No custom `.MPQ` or `Wow.exe` edits.
 
 ---
 
