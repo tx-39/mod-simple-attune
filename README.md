@@ -6,6 +6,15 @@ No core patches. No Lua engine required. No custom `.MPQ` or `Wow.exe` edits.
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="attune-screenshot-01.png" alt="SimpleAttune Screenshot 1" width="48%" />
+  <img src="attune-screenshot-02.png" alt="SimpleAttune Screenshot 2" width="48%" />
+</p>
+
+---
+
 ## Features
 
 - **Pure, Zero-Menu Attunement Loop:** Equip Green+ armor, shields, relics, cloaks, rings, necks, or trinkets—play naturally, and once an item reaches 100%, permanently absorb **20%** of **every** stat at the engine level:
@@ -77,3 +86,9 @@ Also verified working alongside `mod-solo-lfg` and `mod-aoe-loot`.
 ## License
 
 MIT License — see [`LICENSE`](LICENSE).
+
+---
+
+## Credits
+
+This module and its client companion AddOn were developed using **Google Gemini AI**.
