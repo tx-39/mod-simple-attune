@@ -1695,6 +1695,13 @@ void SimpleAttuneMgr::PrintItemCheck(ChatHandler* handler, Player* player, uint3
         else
             handler->PSendSysMessage("Status: |cffffaa00Attuned (inactive - {})|r", inactiveReason);
     }
+    else if (randomPropId == 0 && baseAlreadyAttuned)
+    {
+        if (inactiveReason.empty())
+            handler->PSendSysMessage("Status: |cff00ff00Base Attuned (active - via {} random-enchant variant(s))|r", otherVariants);
+        else
+            handler->PSendSysMessage("Status: |cffffaa00Base Attuned (inactive - {}, via {} random-enchant variant(s))|r", inactiveReason, otherVariants);
+    }
     else if (it != map.end() && it->second.xp > 0.0)
     {
         double xpReq = std::max(1.0, it->second.xpRequired);
@@ -1736,8 +1743,8 @@ void SimpleAttuneMgr::PrintItemCheck(ChatHandler* handler, Player* player, uint3
     if (randomPropId == 0)
     {
         handler->PSendSysMessage("Absorbed Stats: |cff00ddff{}|r", FormatStatAccumulator(baseAcc));
-        if (otherVariants > 0)
-            handler->PSendSysMessage("|cffaaaaaaNote: {} attuned random-enchant variant(s) of this base item exist on your account.|r", otherVariants);
+        if (otherVariants > 0 && it != map.end() && it->second.attuned)
+            handler->PSendSysMessage("|cffaaaaaaNote: {} attuned random-enchant variant(s) of this base item also exist on your account.|r", otherVariants);
     }
     else
     {
@@ -1796,7 +1803,7 @@ public:
         sSimpleAttune->EnsureDatabaseTable();
         sSimpleAttune->BuildQuestMinLevelCache();
         sSimpleAttune->BuildSchoolSpellDamageCache();
-        LOG_INFO("module", "[SimpleAttune] Loaded v1.7.0 (enabled={}, xpRate={:.2f}x)",
+        LOG_INFO("module", "[SimpleAttune] Loaded v1.7.1 (enabled={}, xpRate={:.2f}x)",
             sSimpleAttune->IsEnabled(), sSimpleAttune->GetXPRate());
     }
 };
