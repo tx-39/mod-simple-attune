@@ -58,6 +58,8 @@ local function TooltipHasPassiveStatEquipLine(tooltip)
                    and not string.find(low, "casts ") then
                     if string.find(low, "attack power")
                        or string.find(low, "spell power")
+                       or string.find(low, "spell penetration")
+                       or string.find(low, "damage done by ")
                        or string.find(low, "damage and healing")
                        or string.find(low, "healing done")
                        or string.find(low, "rating by %d+")
@@ -85,7 +87,7 @@ local function HasAttunableStatsClient(link, tooltip)
             if type(v) == "number" and v > 0
                and not string.find(k, "^EMPTY_SOCKET_")
                and k ~= "ITEM_MOD_DAMAGE_PER_SECOND_SHORT"
-               and k ~= "ITEM_MOD_SPELL_PENETRATION_SHORT" then
+               then
                 return true
             end
         end

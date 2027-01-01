@@ -22,7 +22,7 @@ No core patches. No server-side Lua engine (Eluna/ALE) required. No custom `.MPQ
   - Armor (with per-subclass balancing: Cloth/Misc/Cloaks `20%`, Leather `10%`, Mail `7%`, Plate `5%`, Shields `3%`)
   - All 6 Magic Resistances (Fire, Nature, Frost, Shadow, Arcane, Holy — `20%` default)
   - Secondary Combat Ratings (Crit, Hit, Haste, Dodge, Parry, Block, Expertise, Defense, Armor Pen, Resilience)
-  - Power & Regen (Attack Power, Ranged AP, Spell Power, Block Value, MP5, HP5) — including legacy passive `On Equip` spell bonuses
+  - Power & Regen (Attack Power, Ranged AP, Spell Power, Per-School Spell Damage [Fire/Nature/Frost/Shadow/Arcane/Holy], Spell Penetration, Block Value, MP5, HP5) — including legacy passive `On Equip` spell bonuses
 - **Primary Armor Class Rules:** Prevents Plate/Mail classes from double-dipping lower armor types:
   - Cloth classes → Cloth only
   - Leather classes → Leather only

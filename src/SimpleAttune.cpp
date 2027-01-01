@@ -14,6 +14,8 @@
 #include "ObjectMgr.h"
 #include "QuestDef.h"
 #include "ScriptMgr.h"
+#include "SpellAuraEffects.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "WorldPacket.h"
@@ -32,7 +34,8 @@ namespace
     {
         double str = 0, agi = 0, sta = 0, intel = 0, spi = 0;
         double armor = 0, health = 0, mana = 0;
-        double ap = 0, rap = 0, sp = 0, mp5 = 0, hp5 = 0, bv = 0;
+        double ap = 0, rap = 0, sp = 0, spPen = 0, mp5 = 0, hp5 = 0, bv = 0;
+        std::array<double, MAX_SPELL_SCHOOL> schoolSp{};
         double resHoly = 0, resFire = 0, resNature = 0, resFrost = 0, resShadow = 0, resArcane = 0;
         std::array<double, MAX_COMBAT_RATING> ratings{};
     };
@@ -119,6 +122,7 @@ namespace
             case ITEM_MOD_SPELL_HEALING_DONE:
             case ITEM_MOD_SPELL_DAMAGE_DONE:        acc.sp += scaled; break;
             case ITEM_MOD_HEALTH_REGEN:             acc.hp5 += scaled; break;
+            case ITEM_MOD_SPELL_PENETRATION:        acc.spPen += scaled; break;
             case ITEM_MOD_BLOCK_VALUE:              acc.bv += scaled; break;
             default: break;
         }
@@ -149,7 +153,18 @@ namespace
                     break;
                 case SPELL_AURA_MOD_DAMAGE_DONE:
                     if ((eff.MiscValue & SPELL_SCHOOL_MASK_MAGIC) == SPELL_SCHOOL_MASK_MAGIC)
+                    {
                         spellSpMax = std::max(spellSpMax, scaled);
+                    }
+                    else
+                    {
+                        if (eff.MiscValue & SPELL_SCHOOL_MASK_HOLY)   acc.schoolSp[SPELL_SCHOOL_HOLY]   += scaled;
+                        if (eff.MiscValue & SPELL_SCHOOL_MASK_FIRE)   acc.schoolSp[SPELL_SCHOOL_FIRE]   += scaled;
+                        if (eff.MiscValue & SPELL_SCHOOL_MASK_NATURE) acc.schoolSp[SPELL_SCHOOL_NATURE] += scaled;
+                        if (eff.MiscValue & SPELL_SCHOOL_MASK_FROST)  acc.schoolSp[SPELL_SCHOOL_FROST]  += scaled;
+                        if (eff.MiscValue & SPELL_SCHOOL_MASK_SHADOW) acc.schoolSp[SPELL_SCHOOL_SHADOW] += scaled;
+                        if (eff.MiscValue & SPELL_SCHOOL_MASK_ARCANE) acc.schoolSp[SPELL_SCHOOL_ARCANE] += scaled;
+                    }
                     break;
                 case SPELL_AURA_MOD_HEALING_DONE:
                     spellSpMax = std::max(spellSpMax, scaled);
@@ -291,6 +306,7 @@ namespace
             case ITEM_MOD_SPELL_HEALING_DONE:
             case ITEM_MOD_SPELL_DAMAGE_DONE:
             case ITEM_MOD_HEALTH_REGEN:
+            case ITEM_MOD_SPELL_PENETRATION:
             case ITEM_MOD_BLOCK_VALUE:
                 return true;
             default:
@@ -325,7 +341,8 @@ namespace
                 if (eff.Effect != SPELL_EFFECT_APPLY_AURA || !IsPassiveStatAura(eff.ApplyAuraName) || eff.CalcValue() <= 0)
                     continue;
                 if (eff.ApplyAuraName == SPELL_AURA_MOD_DAMAGE_DONE &&
-                    (eff.MiscValue & SPELL_SCHOOL_MASK_MAGIC) != SPELL_SCHOOL_MASK_MAGIC)
+                    (eff.MiscValue & (SPELL_SCHOOL_MASK_HOLY | SPELL_SCHOOL_MASK_FIRE | SPELL_SCHOOL_MASK_NATURE |
+                                      SPELL_SCHOOL_MASK_FROST | SPELL_SCHOOL_MASK_SHADOW | SPELL_SCHOOL_MASK_ARCANE)) == 0)
                     continue;
                 if ((eff.ApplyAuraName == SPELL_AURA_MOD_POWER_REGEN || eff.ApplyAuraName == SPELL_AURA_MOD_INCREASE_ENERGY) &&
                     eff.MiscValue != POWER_MANA)
@@ -450,6 +467,105 @@ void SimpleAttuneMgr::BuildQuestMinLevelCache()
     }
 
     LOG_INFO("module", "[SimpleAttune] Cached quest minimum levels for {} reward items.", _questItemMinLevel.size());
+}
+
+void SimpleAttuneMgr::BuildSchoolSpellDamageCache()
+{
+    _schoolSpCarrierSpell.fill(0);
+    _schoolSpCarrierEffIdx.fill(0);
+
+    // Collect spell IDs already used by live items or enchantments to avoid any aura collision
+    std::unordered_set<uint32> usedByItems;
+    for (auto const& [entry, tpl] : *sObjectMgr->GetItemTemplateStore())
+    {
+        for (uint32 s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
+        {
+            if (tpl.Spells[s].SpellId > 0)
+                usedByItems.insert(static_cast<uint32>(tpl.Spells[s].SpellId));
+        }
+    }
+    for (uint32 id = 0; id < sSpellItemEnchantmentStore.GetNumRows(); ++id)
+    {
+        if (SpellItemEnchantmentEntry const* ench = sSpellItemEnchantmentStore.LookupEntry(id))
+        {
+            for (uint32 j = 0; j < MAX_SPELL_ITEM_ENCHANTMENT_EFFECTS; ++j)
+            {
+                if (ench->type[j] == ITEM_ENCHANTMENT_TYPE_EQUIP_SPELL && ench->spellid[j] > 0)
+                    usedByItems.insert(ench->spellid[j]);
+            }
+        }
+    }
+
+    auto tryPick = [&](bool avoidUsed)
+    {
+        uint32 maxId = sSpellMgr->GetSpellInfoStoreSize();
+        for (uint32 id = 1; id < maxId; ++id)
+        {
+            if (avoidUsed && usedByItems.count(id))
+                continue;
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(id);
+            if (!info || !info->IsPassive())
+                continue;
+            if (info->Dispel != DISPEL_NONE || info->Stances != 0 || info->EquippedItemClass != -1)
+                continue;
+            if (info->Attributes & SPELL_ATTR0_NOT_SHAPESHIFTED)
+                continue;
+
+            int matchSchool = -1;
+            uint8 matchEff = 0;
+            bool clean = true;
+            for (uint8 e = 0; e < MAX_SPELL_EFFECTS; ++e)
+            {
+                SpellEffectInfo const& eff = info->Effects[e];
+                if (!eff.Effect)
+                    continue;
+                if (eff.Effect != SPELL_EFFECT_APPLY_AURA || eff.ApplyAuraName != SPELL_AURA_MOD_DAMAGE_DONE || matchSchool != -1)
+                {
+                    clean = false;
+                    break;
+                }
+                for (uint32 sch = SPELL_SCHOOL_HOLY; sch < MAX_SPELL_SCHOOL; ++sch)
+                {
+                    if (eff.MiscValue == (1 << sch))
+                    {
+                        matchSchool = static_cast<int>(sch);
+                        matchEff = e;
+                        break;
+                    }
+                }
+                if (matchSchool == -1)
+                {
+                    clean = false;
+                    break;
+                }
+            }
+
+            if (clean && matchSchool >= SPELL_SCHOOL_HOLY && _schoolSpCarrierSpell[matchSchool] == 0)
+            {
+                _schoolSpCarrierSpell[matchSchool] = id;
+                _schoolSpCarrierEffIdx[matchSchool] = matchEff;
+            }
+        }
+    };
+
+    tryPick(true);  // First pass: prefer unused passive spells (zero collision with gear!)
+    tryPick(false); // Fallback pass if any school wasn't filled
+
+    LOG_INFO("module", "[SimpleAttune] School SP carrier spells: Holy={}, Fire={}, Nature={}, Frost={}, Shadow={}, Arcane={}",
+        _schoolSpCarrierSpell[SPELL_SCHOOL_HOLY], _schoolSpCarrierSpell[SPELL_SCHOOL_FIRE],
+        _schoolSpCarrierSpell[SPELL_SCHOOL_NATURE], _schoolSpCarrierSpell[SPELL_SCHOOL_FROST],
+        _schoolSpCarrierSpell[SPELL_SCHOOL_SHADOW], _schoolSpCarrierSpell[SPELL_SCHOOL_ARCANE]);
+}
+
+void SimpleAttuneMgr::RemoveSchoolSpAuras(Player* player)
+{
+    if (!player)
+        return;
+    for (uint32 sch = SPELL_SCHOOL_HOLY; sch < MAX_SPELL_SCHOOL; ++sch)
+    {
+        if (_schoolSpCarrierSpell[sch] != 0)
+            player->RemoveAura(_schoolSpCarrierSpell[sch]);
+    }
 }
 
 float SimpleAttuneMgr::GetXPRateForPlayer(Player const* player) const
@@ -849,6 +965,33 @@ void SimpleAttuneMgr::ApplyStatDelta(Player* player, AttuneStatTotals const& old
     if (spDelta > 0)      player->ApplySpellPowerBonus(spDelta, true);
     else if (spDelta < 0) player->ApplySpellPowerBonus(-spDelta, false);
 
+    int32 spPenDelta = newT.spellPenetration - oldT.spellPenetration;
+    if (spPenDelta > 0)      player->ApplySpellPenetrationBonus(spPenDelta, true);
+    else if (spPenDelta < 0) player->ApplySpellPenetrationBonus(-spPenDelta, false);
+
+    for (uint32 sch = SPELL_SCHOOL_HOLY; sch < MAX_SPELL_SCHOOL; ++sch)
+    {
+        uint32 spellId = _schoolSpCarrierSpell[sch];
+        if (!spellId)
+            continue;
+        int32 val = newT.schoolSp[sch];
+        if (val <= 0)
+        {
+            player->RemoveAura(spellId);
+        }
+        else
+        {
+            Aura* aura = player->GetAura(spellId);
+            if (!aura)
+                aura = player->AddAura(spellId, player);
+            if (aura)
+            {
+                if (AuraEffect* eff = aura->GetEffect(_schoolSpCarrierEffIdx[sch]))
+                    eff->ChangeAmount(val);
+            }
+        }
+    }
+
     int32 mp5Delta = newT.manaRegen - oldT.manaRegen;
     if (mp5Delta > 0)      player->ApplyManaRegenBonus(mp5Delta, true);
     else if (mp5Delta < 0) player->ApplyManaRegenBonus(-mp5Delta, false);
@@ -956,6 +1099,9 @@ void SimpleAttuneMgr::RecalculateAndApply(Player* player)
     newTotals.attackPower       = static_cast<int32>(std::floor(acc.ap));
     newTotals.rangedAttackPower = static_cast<int32>(std::floor(acc.rap));
     newTotals.spellPower        = static_cast<int32>(std::floor(acc.sp));
+    newTotals.spellPenetration  = static_cast<int32>(std::floor(acc.spPen));
+    for (uint32 sch = SPELL_SCHOOL_HOLY; sch < MAX_SPELL_SCHOOL; ++sch)
+        newTotals.schoolSp[sch] = static_cast<int32>(std::floor(acc.schoolSp[sch]));
     newTotals.manaRegen         = static_cast<int32>(std::floor(acc.mp5));
     newTotals.healthRegen       = static_cast<int32>(std::floor(acc.hp5));
     newTotals.blockValue        = static_cast<int32>(std::floor(acc.bv));
@@ -1082,6 +1228,7 @@ void SimpleAttuneMgr::OnLogout(Player* player)
     if (!IsRealPlayer(player))
         return;
     FlushAccount(player->GetSession()->GetAccountId());
+    RemoveSchoolSpAuras(player);
     _appliedStats.erase(player->GetGUID());
     _charXPRates.erase(player->GetGUID().GetCounter());
 }
@@ -1330,10 +1477,13 @@ void SimpleAttuneMgr::PrintStatsSummary(ChatHandler* handler, Player* player)
     handler->PSendSysMessage("Items Attuned: |cff00ff00{} active ({} unique bases)|r / {} total | XP Rate: |cffffff00{:.2f}x{}|r",
         activeAttuned, uniqueActiveBases.size(), totalAttuned, GetXPRateForPlayer(player),
         HasCharacterXPRate(player) ? " (override)" : "");
-    handler->PSendSysMessage("Primary: +{} Str | +{} Agi | +{} Sta | +{} Int | +{} Spi | +{} Armor",
-        t.strength, t.agility, t.stamina, t.intellect, t.spirit, t.armor);
-    handler->PSendSysMessage("Power/Regen: +{} AP | +{} RAP | +{} SP | +{} MP5 | +{} HP5 | +{} BlockVal",
-        t.attackPower, t.rangedAttackPower, t.spellPower, t.manaRegen, t.healthRegen, t.blockValue);
+    handler->PSendSysMessage("Primary: +{} Str | +{} Agi | +{} Sta | +{} Int | +{} Spi | +{} Armor | +{} HP | +{} Mana",
+        t.strength, t.agility, t.stamina, t.intellect, t.spirit, t.armor, t.health, t.mana);
+    handler->PSendSysMessage("Power/Regen: +{} AP | +{} RAP | +{} SP | +{} SpellPen | +{} MP5 | +{} HP5 | +{} BlockVal",
+        t.attackPower, t.rangedAttackPower, t.spellPower, t.spellPenetration, t.manaRegen, t.healthRegen, t.blockValue);
+    handler->PSendSysMessage("School SP: +{} Fire | +{} Nature | +{} Frost | +{} Shadow | +{} Arcane | +{} Holy",
+        t.schoolSp[SPELL_SCHOOL_FIRE], t.schoolSp[SPELL_SCHOOL_NATURE], t.schoolSp[SPELL_SCHOOL_FROST],
+        t.schoolSp[SPELL_SCHOOL_SHADOW], t.schoolSp[SPELL_SCHOOL_ARCANE], t.schoolSp[SPELL_SCHOOL_HOLY]);
     handler->PSendSysMessage("Ratings: +{} Crit(M/R/S:{}/{}/{}) | +{} Hit(M/R/S:{}/{}/{}) | +{} Haste(M/R/S:{}/{}/{})",
         t.ratings[CR_CRIT_MELEE], t.ratings[CR_CRIT_MELEE], t.ratings[CR_CRIT_RANGED], t.ratings[CR_CRIT_SPELL],
         t.ratings[CR_HIT_MELEE], t.ratings[CR_HIT_MELEE], t.ratings[CR_HIT_RANGED], t.ratings[CR_HIT_SPELL],
@@ -1392,7 +1542,8 @@ public:
     {
         sSimpleAttune->EnsureDatabaseTable();
         sSimpleAttune->BuildQuestMinLevelCache();
-        LOG_INFO("module", "[SimpleAttune] Loaded v1.4.5 (enabled={}, xpRate={:.2f}x)",
+        sSimpleAttune->BuildSchoolSpellDamageCache();
+        LOG_INFO("module", "[SimpleAttune] Loaded v1.6.0 (enabled={}, xpRate={:.2f}x)",
             sSimpleAttune->IsEnabled(), sSimpleAttune->GetXPRate());
     }
 };

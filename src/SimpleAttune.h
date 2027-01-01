@@ -51,6 +51,8 @@ struct AttuneStatTotals
     int32 attackPower = 0;
     int32 rangedAttackPower = 0;
     int32 spellPower = 0;
+    int32 spellPenetration = 0;
+    std::array<int32, MAX_SPELL_SCHOOL> schoolSp{};
     int32 manaRegen = 0;
     int32 healthRegen = 0;
     int32 blockValue = 0;
@@ -71,6 +73,7 @@ public:
     void LoadConfig();
     void EnsureDatabaseTable();
     void BuildQuestMinLevelCache();
+    void BuildSchoolSpellDamageCache();
 
     bool IsEnabled() const { return _enabled; }
     float GetXPRate() const { return _xpRate; }
@@ -111,6 +114,7 @@ private:
     AccountAttuneMap& GetOrLoadAccount(uint32 accountId);
     void SendAddonPayload(Player* player, std::string const& payload);
     void ApplyStatDelta(Player* player, AttuneStatTotals const& oldT, AttuneStatTotals const& newT);
+    void RemoveSchoolSpAuras(Player* player);
     std::string BuildItemLink(ItemTemplate const* proto, int32 randomPropId = 0) const;
 
     bool _enabled = true;
@@ -147,6 +151,8 @@ private:
 
     double _questXPMult = 5.0;
 
+    std::array<uint32, MAX_SPELL_SCHOOL> _schoolSpCarrierSpell{};
+    std::array<uint8, MAX_SPELL_SCHOOL> _schoolSpCarrierEffIdx{};
     std::unordered_map<uint32, uint32> _questItemMinLevel;
     std::unordered_map<uint32, AccountAttuneMap> _accountData;
     std::unordered_map<ObjectGuid, AttuneStatTotals> _appliedStats;
