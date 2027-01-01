@@ -269,6 +269,89 @@ namespace
         }
     }
 
+    std::string FormatStatAccumulator(StatAccumulator const& acc)
+    {
+        std::vector<std::string> parts;
+        auto add = [&](double val, char const* label)
+        {
+            if (val <= 0.0001)
+                return;
+            std::ostringstream ss;
+            ss << "+" << std::fixed << std::setprecision(2) << val << " " << label;
+            parts.push_back(ss.str());
+        };
+
+        add(acc.str, "Str");
+        add(acc.agi, "Agi");
+        add(acc.sta, "Sta");
+        add(acc.intel, "Int");
+        add(acc.spi, "Spi");
+        add(acc.armor, "Armor");
+        add(acc.health, "HP");
+        add(acc.mana, "Mana");
+        add(acc.ap, "AP");
+        add(acc.rap, "RAP");
+        add(acc.sp, "SP");
+        add(acc.spPen, "SpellPen");
+        add(acc.mp5, "MP5");
+        add(acc.hp5, "HP5");
+        add(acc.bv, "BlockVal");
+
+        add(acc.schoolSp[SPELL_SCHOOL_FIRE],   "Fire SP");
+        add(acc.schoolSp[SPELL_SCHOOL_NATURE], "Nature SP");
+        add(acc.schoolSp[SPELL_SCHOOL_FROST],  "Frost SP");
+        add(acc.schoolSp[SPELL_SCHOOL_SHADOW], "Shadow SP");
+        add(acc.schoolSp[SPELL_SCHOOL_ARCANE], "Arcane SP");
+        add(acc.schoolSp[SPELL_SCHOOL_HOLY],   "Holy SP");
+
+        auto addTriRating = [&](CombatRating m, CombatRating r, CombatRating s,
+                                char const* allLbl, char const* mLbl, char const* rLbl, char const* sLbl)
+        {
+            double vm = acc.ratings[m], vr = acc.ratings[r], vs = acc.ratings[s];
+            if (vm > 0.0001 && std::abs(vm - vr) < 0.0001 && std::abs(vm - vs) < 0.0001)
+            {
+                add(vm, allLbl);
+            }
+            else
+            {
+                add(vm, mLbl);
+                add(vr, rLbl);
+                add(vs, sLbl);
+            }
+        };
+
+        addTriRating(CR_CRIT_MELEE, CR_CRIT_RANGED, CR_CRIT_SPELL, "Crit", "Melee Crit", "Ranged Crit", "Spell Crit");
+        addTriRating(CR_HIT_MELEE, CR_HIT_RANGED, CR_HIT_SPELL, "Hit", "Melee Hit", "Ranged Hit", "Spell Hit");
+        addTriRating(CR_HASTE_MELEE, CR_HASTE_RANGED, CR_HASTE_SPELL, "Haste", "Melee Haste", "Ranged Haste", "Spell Haste");
+        addTriRating(CR_CRIT_TAKEN_MELEE, CR_CRIT_TAKEN_RANGED, CR_CRIT_TAKEN_SPELL, "Resil", "Melee Resil", "Ranged Resil", "Spell Resil");
+
+        add(acc.ratings[CR_DEFENSE_SKILL], "Def");
+        add(acc.ratings[CR_DODGE], "Dodge");
+        add(acc.ratings[CR_PARRY], "Parry");
+        add(acc.ratings[CR_BLOCK], "Block");
+        add(acc.ratings[CR_EXPERTISE], "Exp");
+        add(acc.ratings[CR_ARMOR_PENETRATION], "ArP");
+
+        add(acc.resFire,   "Fire Res");
+        add(acc.resNature, "Nature Res");
+        add(acc.resFrost,  "Frost Res");
+        add(acc.resShadow, "Shadow Res");
+        add(acc.resArcane, "Arcane Res");
+        add(acc.resHoly,   "Holy Res");
+
+        if (parts.empty())
+            return "None";
+
+        std::ostringstream out;
+        for (std::size_t i = 0; i < parts.size(); ++i)
+        {
+            if (i > 0)
+                out << " | ";
+            out << parts[i];
+        }
+        return out.str();
+    }
+
     bool IsSupportedItemStat(uint32 statType)
     {
         switch (statType)
@@ -1526,6 +1609,176 @@ void SimpleAttuneMgr::PrintEquippedProgress(ChatHandler* handler, Player* player
         handler->SendSysMessage("No attunable Green+ armor/jewelry equipped.");
 }
 
+void SimpleAttuneMgr::PrintItemCheck(ChatHandler* handler, Player* player, uint32 itemId, int32 randomPropId)
+{
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+    if (!proto)
+    {
+        handler->PSendSysMessage("|cffff4444[SimpleAttune]|r Unknown item ID: {}", itemId);
+        return;
+    }
+
+    if (randomPropId != 0)
+        handler->PSendSysMessage("|cff00ff88=== SimpleAttune Check:|r {} |cffaaaaaa(ID: {}, RandProp: {})|r |cff00ff88===|r",
+            BuildItemLink(proto, randomPropId), itemId, randomPropId);
+    else
+        handler->PSendSysMessage("|cff00ff88=== SimpleAttune Check:|r {} |cffaaaaaa(ID: {})|r |cff00ff88===|r",
+            BuildItemLink(proto, 0), itemId);
+
+    // 1. Global attunability check with exact reason
+    if (proto->Quality < _minQuality)
+    {
+        handler->SendSysMessage("Status: |cff999999Not Attunable (item quality below minimum threshold)|r");
+        return;
+    }
+    if (proto->Class == ITEM_CLASS_WEAPON && !_allowWeapons)
+    {
+        handler->SendSysMessage("Status: |cff999999Not Attunable (weapons are disabled)|r");
+        return;
+    }
+    if (proto->Class != ITEM_CLASS_ARMOR && proto->Class != ITEM_CLASS_WEAPON)
+    {
+        handler->SendSysMessage("Status: |cff999999Not Attunable (non-equippable item class)|r");
+        return;
+    }
+    switch (proto->InventoryType)
+    {
+        case INVTYPE_NON_EQUIP:
+        case INVTYPE_BODY:
+        case INVTYPE_BAG:
+        case INVTYPE_TABARD:
+        case INVTYPE_AMMO:
+        case INVTYPE_QUIVER:
+            handler->SendSysMessage("Status: |cff999999Not Attunable (slot not eligible)|r");
+            return;
+        default:
+            break;
+    }
+    if (!HasAttunableStats(proto))
+    {
+        handler->SendSysMessage("Status: |cff999999No Attunable Stats|r");
+        return;
+    }
+
+    // 2. Account status & character usability reason
+    uint32 accountId = player->GetSession()->GetAccountId();
+    auto const& map = GetOrLoadAccount(accountId);
+    AttuneKey key{ itemId, randomPropId };
+    auto it = map.find(key);
+
+    uint32 otherVariants = 0;
+    bool baseAlreadyAttuned = false;
+    for (auto const& [k, p] : map)
+    {
+        if (k.itemEntry == itemId && p.attuned)
+        {
+            baseAlreadyAttuned = true;
+            if (k.randomPropId != randomPropId)
+                ++otherVariants;
+        }
+    }
+
+    std::string inactiveReason;
+    uint32 reqLvl = GetEffectiveRequiredLevel(proto);
+    if (!MatchesPrimaryArmorClass(player->getClass(), proto))
+        inactiveReason = "primary armor class mismatch";
+    else if (player->GetLevel() < reqLvl)
+        inactiveReason = "requires Level " + std::to_string(reqLvl);
+    else if (player->CanUseItem(proto) != EQUIP_ERR_OK)
+        inactiveReason = "class/race/skill restriction";
+
+    double reqXp = CalculateRequiredXP(proto);
+    if (it != map.end() && it->second.attuned)
+    {
+        if (inactiveReason.empty())
+            handler->SendSysMessage("Status: |cff00ff00Attuned (active)|r");
+        else
+            handler->PSendSysMessage("Status: |cffffaa00Attuned (inactive - {})|r", inactiveReason);
+    }
+    else if (it != map.end() && it->second.xp > 0.0)
+    {
+        double xpReq = std::max(1.0, it->second.xpRequired);
+        double pct = std::clamp((it->second.xp / xpReq) * 100.0, 0.0, 99.99);
+        if (inactiveReason.empty())
+            handler->PSendSysMessage("Status: |cffffff00Attuned XP: {:.2f}% ({:.0f} / {:.0f} XP)|r", pct, it->second.xp, xpReq);
+        else
+            handler->PSendSysMessage("Status: |cff99aaccIn progress on account ({:.2f}%) - cannot attune here ({})|r", pct, inactiveReason);
+    }
+    else
+    {
+        if (inactiveReason.empty())
+            handler->PSendSysMessage("Status: Not Attuned (0.00% - requires {:.0f} XP)", reqXp);
+        else
+            handler->PSendSysMessage("Status: |cff99aaccNot Attuned ({} - requires {:.0f} XP)|r", inactiveReason, reqXp);
+    }
+
+    // 3. Exact 2-decimal stat breakdown using the live accumulation helpers
+    double armorPct = GetArmorPctForItem(proto);
+    StatAccumulator baseAcc;
+    if (proto->Armor > 0)     baseAcc.armor     += static_cast<double>(proto->Armor) * armorPct;
+    if (proto->HolyRes > 0)   baseAcc.resHoly   += static_cast<double>(proto->HolyRes) * _resistancePct;
+    if (proto->FireRes > 0)   baseAcc.resFire   += static_cast<double>(proto->FireRes) * _resistancePct;
+    if (proto->NatureRes > 0) baseAcc.resNature += static_cast<double>(proto->NatureRes) * _resistancePct;
+    if (proto->FrostRes > 0)  baseAcc.resFrost  += static_cast<double>(proto->FrostRes) * _resistancePct;
+    if (proto->ShadowRes > 0) baseAcc.resShadow += static_cast<double>(proto->ShadowRes) * _resistancePct;
+    if (proto->ArcaneRes > 0) baseAcc.resArcane += static_cast<double>(proto->ArcaneRes) * _resistancePct;
+
+    for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
+        AccumulateItemStat(baseAcc, proto->ItemStat[i].ItemStatType, proto->ItemStat[i].ItemStatValue, _statPct);
+
+    for (uint32 s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
+    {
+        if (proto->Spells[s].SpellId <= 0 || proto->Spells[s].SpellTrigger != ITEM_SPELLTRIGGER_ON_EQUIP)
+            continue;
+        AccumulatePassiveSpell(baseAcc, sSpellMgr->GetSpellInfo(proto->Spells[s].SpellId), _statPct, armorPct, _resistancePct);
+    }
+
+    if (randomPropId == 0)
+    {
+        handler->PSendSysMessage("Absorbed Stats: |cff00ddff{}|r", FormatStatAccumulator(baseAcc));
+        if (otherVariants > 0)
+            handler->PSendSysMessage("|cffaaaaaaNote: {} attuned random-enchant variant(s) of this base item exist on your account.|r", otherVariants);
+    }
+    else
+    {
+        StatAccumulator randAcc;
+        double randArmorPct = std::min(armorPct, _randomEnchantPct);
+        if (randomPropId > 0)
+        {
+            if (ItemRandomPropertiesEntry const* prop = sItemRandomPropertiesStore.LookupEntry(static_cast<uint32>(randomPropId)))
+            {
+                for (uint32 enchId : prop->Enchantment)
+                {
+                    if (enchId)
+                        AccumulateEnchantEntry(randAcc, sSpellItemEnchantmentStore.LookupEntry(enchId), 0, _randomEnchantPct, randArmorPct, _randomEnchantPct);
+                }
+            }
+        }
+        else
+        {
+            if (ItemRandomSuffixEntry const* suffix = sItemRandomSuffixStore.LookupEntry(static_cast<uint32>(-randomPropId)))
+            {
+                uint32 factor = GenerateEnchSuffixFactor(proto->ItemId);
+                for (std::size_t k = 0; k < suffix->Enchantment.size(); ++k)
+                {
+                    uint32 enchId = suffix->Enchantment[k];
+                    uint32 allocPct = suffix->AllocationPct[k];
+                    if (!enchId || !allocPct)
+                        continue;
+                    int32 val = static_cast<int32>((allocPct * factor) / 10000);
+                    AccumulateEnchantEntry(randAcc, sSpellItemEnchantmentStore.LookupEntry(enchId), val, _randomEnchantPct, randArmorPct, _randomEnchantPct);
+                }
+            }
+        }
+
+        handler->PSendSysMessage("Base Stats (once per base): |cff00ddff{}|r", FormatStatAccumulator(baseAcc));
+        handler->PSendSysMessage("Random Enchant ({}%): |cffcc99ff{}|r",
+            static_cast<int32>(std::round(_randomEnchantPct * 100.0)), FormatStatAccumulator(randAcc));
+        if (baseAlreadyAttuned && (it == map.end() || !it->second.attuned))
+            handler->SendSysMessage("|cffaaaaaaNote: Base stats are already absorbed from another attuned variant; attuning this adds the Random Enchant only.|r");
+    }
+}
+
 // --- SCRIPTS ---
 
 class SimpleAttuneWorldScript : public WorldScript
@@ -1543,7 +1796,7 @@ public:
         sSimpleAttune->EnsureDatabaseTable();
         sSimpleAttune->BuildQuestMinLevelCache();
         sSimpleAttune->BuildSchoolSpellDamageCache();
-        LOG_INFO("module", "[SimpleAttune] Loaded v1.6.0 (enabled={}, xpRate={:.2f}x)",
+        LOG_INFO("module", "[SimpleAttune] Loaded v1.7.0 (enabled={}, xpRate={:.2f}x)",
             sSimpleAttune->IsEnabled(), sSimpleAttune->GetXPRate());
     }
 };
@@ -1596,6 +1849,7 @@ public:
         {
             { "stats", HandleStatsCommand, SEC_PLAYER,     Console::No },
             { "list",  HandleListCommand,  SEC_PLAYER,     Console::No },
+            { "check", HandleCheckCommand, SEC_PLAYER,     Console::No },
             { "sync",  HandleSyncCommand,  SEC_PLAYER,     Console::No },
             { "rate",  HandleRateCommand,  SEC_GAMEMASTER, Console::No },
             { "",      HandleStatsCommand, SEC_PLAYER,     Console::No },
@@ -1622,6 +1876,61 @@ public:
         if (!player)
             return false;
         sSimpleAttune->PrintEquippedProgress(handler, player);
+        return true;
+    }
+
+    static bool HandleCheckCommand(ChatHandler* handler, Optional<Tail> args)
+    {
+        Player* player = handler->GetPlayer();
+        if (!player)
+            return false;
+
+        if (!args || args->empty())
+        {
+            handler->SendSysMessage("|cff00ff88[SimpleAttune]|r Usage: .attune check <itemLink | itemId [randomPropId]>");
+            return true;
+        }
+
+        std::string raw(*args);
+        uint32 itemId = 0;
+        int32 randomPropId = 0;
+
+        std::size_t hpos = raw.find("Hitem:");
+        if (hpos != std::string::npos)
+        {
+            std::size_t start = hpos + 6;
+            std::size_t end = raw.find('|', start);
+            std::string body = (end != std::string::npos) ? raw.substr(start, end - start) : raw.substr(start);
+
+            std::vector<std::string> fields;
+            std::stringstream ss(body);
+            std::string token;
+            while (std::getline(ss, token, ':'))
+                fields.push_back(token);
+
+            if (!fields.empty() && !fields[0].empty())
+                itemId = static_cast<uint32>(std::strtoul(fields[0].c_str(), nullptr, 10));
+            if (fields.size() >= 7 && !fields[6].empty())
+                randomPropId = static_cast<int32>(std::strtol(fields[6].c_str(), nullptr, 10));
+        }
+        else
+        {
+            std::istringstream iss(raw);
+            if (!(iss >> itemId))
+            {
+                handler->SendSysMessage("|cff00ff88[SimpleAttune]|r Usage: .attune check <itemLink | itemId [randomPropId]>");
+                return true;
+            }
+            iss >> randomPropId;
+        }
+
+        if (itemId == 0)
+        {
+            handler->SendSysMessage("|cff00ff88[SimpleAttune]|r Usage: .attune check <itemLink | itemId [randomPropId]>");
+            return true;
+        }
+
+        sSimpleAttune->PrintItemCheck(handler, player, itemId, randomPropId);
         return true;
     }
 

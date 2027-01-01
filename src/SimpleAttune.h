@@ -105,6 +105,7 @@ public:
 
     void PrintStatsSummary(ChatHandler* handler, Player* player);
     void PrintEquippedProgress(ChatHandler* handler, Player* player);
+    void PrintItemCheck(ChatHandler* handler, Player* player, uint32 itemId, int32 randomPropId);
 
 private:
     SimpleAttuneMgr() = default;

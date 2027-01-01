@@ -78,6 +78,7 @@ Also verified working alongside `mod-solo-lfg` and `mod-aoe-loot`.
 | :--- | :--- | :--- |
 | `.attune` / `.attune stats` | Player | Displays active/total attuned items and all permanent stat bonuses. |
 | `.attune list` | Player | Lists Attuned XP progress for currently equipped eligible gear. |
+| `.attune check <itemLink \| itemId>` | Player | Inspects an item's attunement status and exact 2-decimal stat breakdown. |
 | `.attune sync` | Player | Recalculates bonuses and re-syncs tooltip data to the client AddOn. |
 | `.attune rate <number>` | GM (2+) | Sets this character's personal Attuned XP multiplier (`0` resets to server default). |
 
