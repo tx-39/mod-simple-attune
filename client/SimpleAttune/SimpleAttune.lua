@@ -227,14 +227,24 @@ local function AddAttuneTooltipLine(tooltip)
 end
 
 local function HookTooltip(tooltip)
+    if not tooltip then return end
     tooltip:HookScript("OnTooltipSetItem", AddAttuneTooltipLine)
     tooltip:HookScript("OnTooltipCleared", function(self)
+        self._simpleAttuneAdded = nil
+    end)
+    tooltip:HookScript("OnHide", function(self)
         self._simpleAttuneAdded = nil
     end)
 end
 
 HookTooltip(GameTooltip)
 HookTooltip(ItemRefTooltip)
+HookTooltip(ShoppingTooltip1)
+HookTooltip(ShoppingTooltip2)
+HookTooltip(ShoppingTooltip3)
+HookTooltip(ItemRefShoppingTooltip1)
+HookTooltip(ItemRefShoppingTooltip2)
+HookTooltip(ItemRefShoppingTooltip3)
 
 -- Character Sheet vertical progress bars
 local PAPERDOLL_SLOTS = {
