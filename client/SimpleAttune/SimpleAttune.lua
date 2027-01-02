@@ -227,7 +227,8 @@ local function AddAttuneTooltipLine(tooltip)
 end
 
 local function HookTooltip(tooltip)
-    if not tooltip then return end
+    if not tooltip or tooltip._simpleAttuneHooked then return end
+    tooltip._simpleAttuneHooked = true
     tooltip:HookScript("OnTooltipSetItem", AddAttuneTooltipLine)
     tooltip:HookScript("OnTooltipCleared", function(self)
         self._simpleAttuneAdded = nil
@@ -237,14 +238,20 @@ local function HookTooltip(tooltip)
     end)
 end
 
-HookTooltip(GameTooltip)
-HookTooltip(ItemRefTooltip)
-HookTooltip(ShoppingTooltip1)
-HookTooltip(ShoppingTooltip2)
-HookTooltip(ShoppingTooltip3)
-HookTooltip(ItemRefShoppingTooltip1)
-HookTooltip(ItemRefShoppingTooltip2)
-HookTooltip(ItemRefShoppingTooltip3)
+local function HookAllTooltips()
+    HookTooltip(GameTooltip)
+    HookTooltip(ItemRefTooltip)
+    HookTooltip(ShoppingTooltip1)
+    HookTooltip(ShoppingTooltip2)
+    HookTooltip(ShoppingTooltip3)
+    HookTooltip(ItemRefShoppingTooltip1)
+    HookTooltip(ItemRefShoppingTooltip2)
+    HookTooltip(ItemRefShoppingTooltip3)
+    HookTooltip(_G.AtlasLootTooltip)
+    HookTooltip(_G.AtlasLootTooltip2)
+end
+
+HookAllTooltips()
 
 -- Character Sheet vertical progress bars
 local PAPERDOLL_SLOTS = {
@@ -331,11 +338,15 @@ frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 frame:RegisterEvent("UNIT_INVENTORY_CHANGED")
 
 frame:SetScript("OnEvent", function(_, event, arg1, arg2)
-    if event == "ADDON_LOADED" and arg1 == "SimpleAttune" then
-        SimpleAttuneCache = SimpleAttuneCache or {}
-        itemData = SimpleAttuneCache
-        UpdateSlotBars()
+    if event == "ADDON_LOADED" then
+        HookAllTooltips()
+        if arg1 == "SimpleAttune" then
+            SimpleAttuneCache = SimpleAttuneCache or {}
+            itemData = SimpleAttuneCache
+            UpdateSlotBars()
+        end
     elseif event == "PLAYER_ENTERING_WORLD" then
+        HookAllTooltips()
         SimpleAttuneCache = SimpleAttuneCache or {}
         itemData = SimpleAttuneCache
         UpdateSlotBars()

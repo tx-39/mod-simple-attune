@@ -2,7 +2,7 @@
 ## Title: SimpleAttune
 ## Notes: Displays item Attuned XP tooltips and Character Sheet progress bars for mod-simple-attune.
 ## Author: mod-simple-attune
-## Version: 1.7.2
+## Version: 1.7.3
 ## SavedVariables: SimpleAttuneCache
 
 SimpleAttune.lua
